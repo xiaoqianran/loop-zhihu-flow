@@ -1,0 +1,31 @@
+{
+  "name": "loop-zhihu-flow",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "独立的知乎单篇剪藏工作台：回答 / 文章 → 本地书架",
+  "scripts": {
+    "dev": "bun scripts/dev.ts",
+    "hub": "bun --watch src/hub/index.ts",
+    "web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "start": "bun src/hub/index.ts",
+    "test": "bun test src/hub"
+  },
+  "dependencies": {
+    "hono": "^4.9.6",
+    "dompurify": "^3.2.6",
+    "marked": "^16.2.1",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.20",
+    "@types/dompurify": "^3.2.0",
+    "@types/react": "^19.1.12",
+    "@types/react-dom": "^19.1.9",
+    "@vitejs/plugin-react": "^5.0.2",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.5"
+  }
+}
