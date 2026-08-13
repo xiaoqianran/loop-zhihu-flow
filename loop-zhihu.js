@@ -16626,12 +16626,13 @@ body{padding:48px 20px 80px}
     if (!text) return [];
     const parts = text.split(/\n{2,}/).map((s) => s.trim()).filter((s) => s.length > 1);
     const source = parts.length ? parts : [text];
-    return source.map((content, i) => ({
+    const raw = source.map((content, i) => ({
       from: i,
       to: i + 1,
       content,
       location: i,
     }));
+    return typeof toCues === "function" ? toCues(raw) : raw;
   }
 
   function zhfExpand(root) {
@@ -16860,11 +16861,142 @@ body{padding:48px 20px 80px}
     return 1;
   }
 
+  function zhfResolveItemId() {
+    const fromUrl = extractBvid(location.href);
+    if (fromUrl) return fromUrl;
+    const ctx = detectContext(location.href);
+    if (ctx?.bvid) return String(ctx.bvid);
+    const expanded = document.querySelector(
+      ".AnswerItem .RichContent:not(.is-collapsed), .AnswerItem.is-expanded, .ArticleItem .RichContent:not(.is-collapsed)",
+    );
+    const card = expanded?.closest?.(".AnswerItem, .ArticleItem, .PinItem, .ContentItem")
+      || document.querySelector(".AnswerItem, .ArticleItem, .PinItem");
+    if (card) {
+      const packed = zhfPackCard(card);
+      if (packed.bvid) return packed.bvid;
+    }
+    if (state.transcriptItem?.bvid) return String(state.transcriptItem.bvid);
+    const selected = (state.items || []).find((it) => it.selected && it.bvid && it.subStatus === "ok");
+    if (selected?.bvid) return String(selected.bvid);
+    const any = (state.items || []).find((it) => it.bvid && it.subStatus === "ok");
+    return any?.bvid ? String(any.bvid) : "";
+  }
+
   function currentRouteVideoRef() {
     const ctx = detectContext(location.href);
-    const bvid = String(ctx?.bvid || extractBvid(location.href) || "").trim();
+    const bvid = zhfResolveItemId();
     if (!bvid) return null;
     return { bvid, page: 1, key: routeVideoKey(bvid, 1), ctx };
+  }
+
+  function currentRouteVideoKey() {
+    return currentRouteVideoRef()?.key || "";
+  }
+
+  function zhfSessionRouteKey() {
+    return currentRouteVideoKey()
+      || (state.transcriptItem?.bvid ? routeVideoKey(state.transcriptItem.bvid, state.transcriptItem.page || 1) : "")
+      || "zhihuan:active";
+  }
+
+  function knowledgeSourceKey(bvid, page) {
+    return routeVideoKey(bvid, page);
+  }
+
+  function currentKnowledgeSource() {
+    const routeKey = currentRouteVideoKey();
+    const current = routeKey
+      ? (state.items.find((it) => routeVideoKey(it.bvid, it.page || 1) === routeKey)
+        || (routeVideoKey(state.transcriptItem?.bvid, state.transcriptItem?.page || 1) === routeKey ? state.transcriptItem : null))
+      : (state.transcriptItem || selectedItems()[0] || null);
+    const bvid = String(current?.bvid || state.aiSessionInput?.vars?.bvid || "").split(",")[0].trim();
+    const page = Math.max(1, Number(current?.page || 1));
+    return {
+      sourceKey: knowledgeSourceKey(bvid, page),
+      bvid,
+      page,
+      title: current?.title || state.aiSessionInput?.vars?.title || document.title || bvid,
+      author: current?.author || state.aiSessionInput?.vars?.author || "",
+    };
+  }
+
+  function persistStudioChat(routeKey = zhfSessionRouteKey()) {
+    const key = String(routeKey || "").trim();
+    if (!key) return;
+    const store = loadStudioChatStore();
+    store[key] = {
+      messages: (state.studioMessages || []).slice(-40),
+      memory: String(state.studioMemory || ""),
+      memoryUntilId: String(state.studioMemoryUntilId || ""),
+      memoryTurns: Number(state.studioMemoryTurns) || 0,
+      contextPref: state.studioContextPref || "auto",
+      updatedAt: Date.now(),
+    };
+    const keys = Object.keys(store).sort((a, b) => (store[b].updatedAt || 0) - (store[a].updatedAt || 0));
+    for (const extra of keys.slice(24)) delete store[extra];
+    try { storageSet(STUDIO_CHAT_STORE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+  }
+
+  function loadStudioChat(routeKey = zhfSessionRouteKey()) {
+    const key = String(routeKey || "").trim();
+    const store = loadStudioChatStore();
+    const entry = (key && store[key]) || store["zhihuan:active"] || null;
+    if (!entry) return;
+    state.studioMessages = Array.isArray(entry.messages) ? entry.messages : [];
+    state.studioMemory = String(entry.memory || "");
+    state.studioMemoryUntilId = String(entry.memoryUntilId || "");
+    state.studioMemoryTurns = Number(entry.memoryTurns) || 0;
+    state.studioLastContextMeta = null;
+    state.studioContextPref = ["raw", "processed"].includes(entry.contextPref) ? entry.contextPref : "auto";
+  }
+
+  function onMaybeNavigate() {
+    const href = location.href;
+    const nextRef = currentRouteVideoRef();
+    let nextVideoKey = nextRef?.key || "";
+    const hrefChanged = href !== lastHref;
+    if (!nextVideoKey && lastRouteVideoKey) nextVideoKey = lastRouteVideoKey;
+    const videoChanged = !!nextVideoKey && nextVideoKey !== lastRouteVideoKey;
+    if (!hrefChanged && !videoChanged) return;
+    lastHref = href;
+    if (videoChanged) {
+      persistStudioChat(lastRouteVideoKey || zhfSessionRouteKey());
+      lastRouteVideoKey = nextVideoKey;
+      state.autoCaptureAbortController?.abort();
+      clearTimeout(state.autoAnalyzeTimer);
+      state.autoAnalyzePendingKey = "";
+      state.autoAnalyzeKey = "";
+      abortAiForAutoNavigation(nextVideoKey);
+      state.transcriptVideoAbort?.abort();
+      state.transcriptSwitchAbort?.abort();
+      state.transcriptActiveCueIndex = -1;
+      state.transcriptQuery = "";
+      state.transcriptFilteredIndexes = null;
+      state.transcriptItemKey = nextVideoKey;
+      state.transcriptItem = (state.items || []).find((it) => routeVideoKey(it.bvid, it.page || 1) === nextVideoKey) || null;
+      const transcriptSearch = document.getElementById(PANEL_ID)?.querySelector('[data-role="transcript-search"]');
+      if (transcriptSearch) transcriptSearch.value = "";
+      refreshContextUI();
+      renderTranscriptPanel();
+      if (nextVideoKey) scheduleAutoCapture("route-change");
+      return;
+    }
+    refreshContextUI();
+  }
+
+  async function setAiWorkbenchStage(stage, opts = {}) {
+    const prev = currentAiWorkbenchStage();
+    const next = stage === "postprocess" ? "postprocess" : stage === "chat" ? "chat" : "preprocess";
+    if (prev === "chat" && next !== "chat") persistStudioChat();
+    if (state.ui) state.ui.aiStage = next;
+    applyAiWorkbenchStageUi();
+    if (!opts.silent) saveUiGeom();
+    if (opts.render === false) return;
+    if (next === "preprocess") await renderPreprocessCanvas();
+    else if (next === "chat") {
+      loadStudioChat();
+      renderStudioCanvas();
+    } else await renderPostprocessCanvas();
   }
 
   function harvestBvidsFromDom() {

@@ -67,6 +67,17 @@ export function pickHintIds(hints: ZhihuPageHints = {}): Partial<ZhihuContext> {
   return out;
 }
 
+export function resolveStableItemId(
+  href: string,
+  fallbacks: { transcriptId?: string; selectedId?: string } = {},
+): string {
+  const fromUrl = extractBvid(href);
+  if (fromUrl) return fromUrl;
+  if (fallbacks.transcriptId) return String(fallbacks.transcriptId);
+  if (fallbacks.selectedId) return String(fallbacks.selectedId);
+  return "";
+}
+
 export function extractUrlHints(href: string): ZhihuPageHints {
   const hints: ZhihuPageHints = {
     bvid: "",

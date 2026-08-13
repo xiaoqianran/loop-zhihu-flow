@@ -4,6 +4,7 @@ import {
   detectContext,
   extractBvid,
   extractUrlHints,
+  resolveStableItemId,
   routeVideoKey,
 } from "@subbatch/zhihu";
 
@@ -53,5 +54,16 @@ describe("Zhihu route package", () => {
         "https://www.zhihu.com/question/10/answer/20",
       ).fromVideoPath,
     ).toBe(true);
+  });
+
+  it("keeps the last item when the question URL drops /answer/id", () => {
+    expect(
+      resolveStableItemId("https://www.zhihu.com/question/10", {
+        transcriptId: "answer_20",
+      }),
+    ).toBe("answer_20");
+    expect(
+      resolveStableItemId("https://www.zhihu.com/question/10/answer/20"),
+    ).toBe("answer_20");
   });
 });
