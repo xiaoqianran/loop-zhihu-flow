@@ -2,30 +2,36 @@
   "name": "loop-zhihu-flow",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
-  "description": "独立的知乎单篇剪藏工作台：回答 / 文章 → 本地书架",
-  "scripts": {
-    "dev": "bun scripts/dev.ts",
-    "hub": "bun --watch src/hub/index.ts",
-    "web": "vite --config web/vite.config.ts",
-    "build": "vite build --config web/vite.config.ts",
-    "start": "bun src/hub/index.ts",
-    "test": "bun test src/hub"
+  "description": "Zhihu knowledge workbench monorepo (SubBatch 6.9.3 shell + Zhihu DOM capture)",
+  "license": "MIT",
+  "packageManager": "pnpm@10.30.3",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
   },
-  "dependencies": {
-    "hono": "^4.9.6",
-    "dompurify": "^3.2.6",
-    "marked": "^16.2.1",
-    "react": "^19.1.1",
-    "react-dom": "^19.1.1"
+  "scripts": {
+    "dev:userscript": "vite --config apps/userscript/vite.config.ts --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.typecheck.json && pnpm typecheck:projects",
+    "typecheck:projects": "tsc -b --pretty false",
+    "test": "vitest run",
+    "lint": "eslint . --max-warnings=0 && tsx scripts/verify-boundaries.ts",
+    "build:userscript": "tsx scripts/build-userscript.ts --mode=compat && pnpm verify:dist && pnpm verify:compat-dist",
+    "build:pure-userscript": "tsx scripts/build-userscript.ts --mode=pure && pnpm verify:pure-dist",
+    "build:compat-userscript": "pnpm build:userscript",
+    "build": "pnpm build:userscript",
+    "verify:dist": "tsx scripts/verify-dist.ts",
+    "verify:pure-dist": "tsx scripts/verify-pure-dist.ts",
+    "verify:compat-dist": "tsx scripts/verify-compat-dist.ts"
   },
   "devDependencies": {
-    "@types/bun": "^1.2.20",
-    "@types/dompurify": "^3.2.0",
-    "@types/react": "^19.1.12",
-    "@types/react-dom": "^19.1.9",
-    "@vitejs/plugin-react": "^5.0.2",
+    "@eslint/js": "^9.33.0",
+    "@types/node": "^24.2.1",
+    "eslint": "^9.33.0",
+    "globals": "^16.3.0",
+    "tsx": "^4.20.3",
     "typescript": "^5.9.2",
-    "vite": "^7.1.5"
+    "typescript-eslint": "^8.39.0",
+    "vite": "^7.1.1",
+    "vitest": "^3.2.4"
   }
 }

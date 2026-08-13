@@ -1,16 +1,15 @@
 {
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "strict": true,
-    "skipLibCheck": true,
-    "jsx": "react-jsx",
-    "types": ["bun"],
-    "noEmit": true,
-    "allowImportingTsExtensions": true,
-    "resolveJsonModule": true,
-    "isolatedModules": true
-  },
-  "include": ["src/**/*", "web/src/**/*", "scripts/**/*", "web/vite.config.ts"]
+  "files": [],
+  "references": [
+    { "path": "packages/schemas" },
+    { "path": "packages/core" },
+    { "path": "packages/zhihu" },
+    { "path": "packages/ui" },
+    { "path": "packages/runtime" },
+    { "path": "packages/hub-client" },
+    { "path": "apps/userscript" },
+    { "path": "scripts" },
+    { "path": "tests" }
+  ]
 }
+

@@ -1,52 +1,55 @@
-# 知环
+# 知环 / loop-zhihu-flow
 
-**只装一份油猴：`userscript/loop-zhihu-flow.user.js`（约 1.87 万行）。不要跑本地端口，不要 OpenCLI。**
+知乎知识阅读工作台。仓库结构对齐 [loop-bilibili-flow](https://github.com/xiaoqianran/loop-bilibili-flow)（SubBatch 6.9.3 monorepo）：`apps/` + `packages/` + 维护版主体 + compat 构建。
 
-这不是缩水壳。产品体几乎整份来自 `../bilibili.js` **Bili SubBatch 6.8.1**（Studio Shell、AI 工作台、Knowledge、Prompt/LLM 双栏设置、快捷键、流式 Markdown、Mermaid、KaTeX、IndexedDB 缓存）。采集层换成知乎 DOM。
+采集层换成知乎 DOM。不要跑本地端口，不要 OpenCLI。
 
-重新从 B 站脚本生成：
+## 安装油猴
+
+正式产物：
+
+1. `pnpm install`
+2. `pnpm build:userscript`
+3. Tampermonkey 导入 `userscript/loop-zhihu-flow.user.js`（与 `dist/userscript/subbatch.user.js` 相同）
+
+或直接装已经构建好的 `userscript/loop-zhihu-flow.user.js`。
+
+## 开发命令
 
 ```bash
-node scripts/port-bilibili-to-zhihu.mjs
+pnpm install
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build:userscript          # 正式完整功能版（bootstrap + 维护版 6.9.3 知乎主体）
+pnpm build:pure-userscript     # 实验 API bundle（无产品 UI）
+node scripts/port-bilibili-to-zhihu.mjs   # 从 loop-bilibili.js 再生成 loop-zhihu.js
 ```
 
-## 安装
+| 产物 | 路径 |
+| --- | --- |
+| 安装用 userscript | `userscript/loop-zhihu-flow.user.js` |
+| 正式构建 | `dist/userscript/subbatch.user.js` |
+| 兼容别名 | `dist/userscript/subbatch.compat.user.js` |
+| 实验 pure | `dist/userscript/subbatch.pure.user.js` |
 
-1. 浏览器装 Tampermonkey
-2. 把 `userscript/loop-zhihu-flow.user.js` 整份导入（或新建脚本全部粘贴）
-3. 打开任意知乎页：右下角 FAB「知」，`Ctrl+B` 召唤
+## 和 B 站仓库的对应
 
-## 和工作台一一对应
+| loop-bilibili-flow | loop-zhihu-flow |
+| --- | --- |
+| `packages/bilibili` | `packages/zhihu` |
+| `loop-bilibili.js` | `loop-zhihu.js`（6.9.3 主体 + 知乎 adapter） |
+| `legacy/Bili-SubBatch-v6.0.2.user.js` | 同源 Golden Reference，证明从哪份基线迁过来 |
+| 打开视频自动抓字幕 | 打开回答/专栏自动抠正文 |
 
-| 左轨 | B 站原壳 | 知乎里做什么 |
-|------|----------|--------------|
-| AI | AI 工作台 | 预处理规范化正文 → 后处理（Mermaid 图谱 / HTML 阅读页），多模型流式 |
-| 书架 | 字幕库 | 采集抽屉、搜索筛选、作者文件夹、master–detail 阅读、抠取正文、导出 |
-| 知识 | Knowledge | 划选锚点、追问树、IndexedDB 持久化 |
-| 设置 | 设置 | Prompt / LLM / 外观（Catppuccin） / 快捷键，全部 master–detail |
+`packages/core`、`runtime`、`schemas`、`ui`、构建脚本与 B 站仓库同一套。
 
 ## 页面怎么收
 
 | 页面 | 操作 |
 |------|------|
-| 回答 / 专栏 / 想法 | 卡片「收入知环」；或打开后自动抠正文（默认同 B 站「打开视频自动抓字幕」） |
-| 问题页 | 采集模式「可见卡片」，滚完加入书架 |
-| 用户主页 | 扫描会自动走 回答 → 文章 → 想法 |
-| 搜索 / 收藏夹 | 扫描当前列表 |
+| 回答 / 专栏 / 想法 | 卡片「收入知环」；打开后默认同 B 站自动抓取 |
+| 问题页 | 采集「可见卡片」 |
+| 用户主页 | 扫描走 回答 → 文章 → 想法 |
 
-抠到正文后，若已配置并启用 LLM，会按 B 站同一套管线自动分析。
-
-## 快捷键（默认可改）
-
-| 组合 | 动作 |
-|------|------|
-| `Ctrl+B` | 召唤 / 隐藏 |
-| `Ctrl+Alt+1` | 打开 AI 工作台 · 预处理 |
-| `Ctrl+Alt+2` | 打开后处理产物 |
-| `Ctrl+Alt+D` | 悬浮 / 贴边 |
-
-S/M/L 宽度、拖标题、八向缩放、贴边吸附，与 B 站脚本同一套几何逻辑。
-
-## 不要做什么
-
-仓库里的 Hub / `bun start` / OpenCLI **可以忽略**。
+`Ctrl+B` 召唤面板。S/M/L、贴边、AI 工作台、Knowledge、Prompt/LLM 设置与 6.9.3 相同。

@@ -1,12 +1,11 @@
 // ==UserScript==
 // @name         知环 (loop-zhihu-flow)
-// @namespace    loop-zhihu-flow
-// @version      6.8.1
-// @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.8.1 Studio Shell / AI 工作台 / Knowledge / Prompt+LLM / 快捷键；采集改为知乎 DOM（回答·文章·想法·主页全收）。
+// @namespace    https://github.com/xiaoqianran/loop-zhihu-flow
+// @version      6.9.3
+// @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.9.3 Studio Shell / AI / Knowledge；采集改为知乎 DOM（回答·文章·想法·主页全收）。
 // @author       loop-zhihu-flow
 // @match        https://www.zhihu.com/*
 // @match        https://zhuanlan.zhihu.com/*
-// @icon         https://static.zhihu.com/static/favicon.ico
 // @connect      *
 // @connect      cdn.jsdelivr.net
 // @grant        unsafeWindow
@@ -22,262 +21,10 @@
 // @license      MIT
 // ==/UserScript==
 
-// SubBatch Monorepo runtime bootstrap (6.8.1)
+// SubBatch Monorepo runtime bootstrap (6.9.3)
 // Build mode: compat — includes maintained full-feature behavior body
 var SubBatch = (function(exports) {
   "use strict";
-  function extractBvid(text) {
-    if (!text) return "";
-    const value = String(text).trim();
-    if (!value) return "";
-    if (/^BV(?!id$)[A-Za-z0-9]+$/i.test(value)) return `BV${value.slice(2)}`;
-    const match = value.match(/BV(?!id\b)[A-Za-z0-9]+/i);
-    return match ? `BV${match[0].slice(2)}` : "";
-  }
-  function routeVideoKey(bvid, page) {
-    return `${String(bvid || "").toUpperCase()}:P${Math.max(1, Number(page) || 1)}`;
-  }
-  function pickHintIds(hints = {}) {
-    const out = {};
-    if (hints.mid) out.mid = hints.mid;
-    if (hints.season_id) out.season_id = hints.season_id;
-    if (hints.media_id) out.media_id = hints.media_id;
-    if (hints.bvid) out.bvid = hints.bvid;
-    if (hints.keyword) out.keyword = hints.keyword;
-    return out;
-  }
-  function extractUrlHints(href) {
-    const hints = {
-      bvid: "",
-      mid: "",
-      season_id: "",
-      media_id: "",
-      keyword: "",
-      fromVideoPath: false
-    };
-    let url;
-    try {
-      url = new URL(href);
-    } catch {
-      return hints;
-    }
-    hints.bvid = extractBvid(url.searchParams.get("bvid") || "") || extractBvid(url.pathname) || "";
-    hints.keyword = (url.searchParams.get("keyword") || "").trim();
-    const sid = url.searchParams.get("sid") || url.searchParams.get("season_id") || url.searchParams.get("business_id") || "";
-    if (sid && /^\d+$/.test(String(sid))) hints.season_id = String(sid);
-    const fid = url.searchParams.get("fid") || "";
-    if (fid && /^\d+$/.test(fid)) hints.media_id = fid;
-    if (/\/video\//i.test(url.pathname)) hints.fromVideoPath = true;
-    let match = url.href.match(/space\.bilibili\.com\/(\d+)/i);
-    if (match?.[1]) hints.mid = match[1];
-    match = url.pathname.match(/^\/list\/(\d+)/i);
-    if (match?.[1]) hints.mid = match[1];
-    match = url.pathname.match(/^\/(\d+)(?:\/|$)/);
-    if (match?.[1] && /space\.bilibili\.com/i.test(url.hostname)) {
-      hints.mid = match[1];
-    }
-    return hints;
-  }
-  function detectContext(href, hints = {}) {
-    let url;
-    try {
-      url = new URL(href);
-    } catch {
-      return { type: "unknown", source: "auto" };
-    }
-    const host2 = url.hostname.toLowerCase();
-    const path = url.pathname;
-    const merged = {
-      ...extractUrlHints(href),
-      ...Object.fromEntries(
-        Object.entries(hints).filter(([, value]) => value != null && value !== "")
-      )
-    };
-    if (host2 === "search.bilibili.com") {
-      if (/^\/(all|video)\/?$/i.test(path)) {
-        const keyword = (url.searchParams.get("keyword") || "").trim() || merged.keyword;
-        if (keyword) {
-          const allowed = /* @__PURE__ */ new Set([
-            "totalrank",
-            "click",
-            "pubdate",
-            "dm",
-            "stow",
-            "scores"
-          ]);
-          const order = (url.searchParams.get("order") || "totalrank").trim().toLowerCase();
-          return {
-            type: "search",
-            source: "auto",
-            keyword,
-            order: allowed.has(order) ? order : "totalrank",
-            page: Math.max(
-              1,
-              Number.parseInt(url.searchParams.get("page") || "1", 10) || 1
-            )
-          };
-        }
-      }
-      return { type: "unknown", source: "auto" };
-    }
-    if (host2 === "space.bilibili.com") {
-      let match = path.match(/^\/(\d+)\/lists\/(\d+)\/?$/i);
-      if (match?.[1] && match[2]) {
-        return {
-          type: "collection",
-          source: "auto",
-          mid: match[1],
-          season_id: match[2]
-        };
-      }
-      match = path.match(/^\/(\d+)\/channel\/collectiondetail\/?$/i);
-      if (match?.[1]) {
-        const seasonId = url.searchParams.get("sid") || url.searchParams.get("season_id") || merged.season_id;
-        if (seasonId && /^\d+$/.test(String(seasonId))) {
-          return {
-            type: "collection",
-            source: "auto",
-            mid: match[1],
-            season_id: String(seasonId)
-          };
-        }
-      }
-      match = path.match(/^\/(\d+)\/channel\/seriesdetail\/?$/i);
-      if (match?.[1]) {
-        const seasonId = url.searchParams.get("sid") || url.searchParams.get("season_id") || merged.season_id;
-        if (seasonId && /^\d+$/.test(String(seasonId))) {
-          return {
-            type: "collection",
-            source: "auto",
-            mid: match[1],
-            season_id: String(seasonId)
-          };
-        }
-      }
-      const mediaId = (url.searchParams.get("fid") || merged.media_id || "").trim();
-      if (mediaId && /^\d+$/.test(mediaId) && /\/favlist\/?$/i.test(path)) {
-        return { type: "favorite", source: "auto", media_id: mediaId };
-      }
-      match = path.match(/^\/(\d+)/);
-      if (match?.[1]) {
-        const segments = path.split("/").filter(Boolean);
-        const mid = match[1];
-        if (segments.length === 1 || segments.length === 2 && /^(video|upload|dynamic|favlist)?$/i.test(segments[1] || "") || segments.length === 3 && segments[1] === "upload" && segments[2] === "video") {
-          if (segments[1] && /^favlist$/i.test(segments[1]) && !mediaId) {
-            return { type: "user", source: "auto", mid, note: "favlist_no_fid" };
-          }
-          return { type: "user", source: "auto", mid };
-        }
-        return {
-          type: "user",
-          source: "auto",
-          mid,
-          note: "space_tab",
-          ...merged.bvid ? { bvid: merged.bvid } : {}
-        };
-      }
-      return { type: "unknown", source: "auto", ...pickHintIds(merged) };
-    }
-    if (/^(www\.)?bilibili\.com$/i.test(host2)) {
-      let match = path.match(/^\/medialist\/(?:detail|play)\/ml(\d+)\/?$/i);
-      if (match?.[1]) {
-        return { type: "favorite", source: "auto", media_id: match[1] };
-      }
-      match = path.match(/^\/list\/ml(\d+)\/?/i);
-      if (match?.[1]) {
-        return { type: "favorite", source: "auto", media_id: match[1] };
-      }
-      match = path.match(/^\/list\/(\d+)\/?/i);
-      if (match?.[1]) {
-        const mid = match[1];
-        const seasonId = url.searchParams.get("sid") || url.searchParams.get("season_id") || merged.season_id;
-        const bvid2 = extractBvid(url.searchParams.get("bvid") || "") || extractBvid(url.pathname) || merged.bvid || "";
-        const page = Math.max(
-          1,
-          Number.parseInt(url.searchParams.get("p") || "1", 10) || 1
-        );
-        if (seasonId && /^\d+$/.test(String(seasonId))) {
-          return {
-            type: "collection",
-            source: "auto",
-            mid,
-            season_id: String(seasonId),
-            ...bvid2 ? { bvid: bvid2 } : {},
-            page
-          };
-        }
-        if (bvid2) {
-          return {
-            type: "video",
-            source: "auto",
-            bvid: bvid2,
-            mid,
-            page,
-            note: "list_without_sid"
-          };
-        }
-        return { type: "user", source: "auto", mid, note: "list_mid_only" };
-      }
-      match = path.match(/^\/(?:fav|list)\/(?:ml)?(\d+)\/?$/i);
-      if (match?.[1] && !path.startsWith("/list/")) {
-        return { type: "favorite", source: "auto", media_id: match[1] };
-      }
-      if (/^\/favlist\/?$/i.test(path)) {
-        const fid = (url.searchParams.get("fid") || merged.media_id || "").trim();
-        if (fid && /^\d+$/.test(fid)) {
-          return { type: "favorite", source: "auto", media_id: fid };
-        }
-      }
-      const bvid = extractBvid(path) || extractBvid(href) || merged.bvid || "";
-      if (bvid && (/\/video\//i.test(path) || merged.fromVideoPath)) {
-        const page = Math.max(
-          1,
-          Number.parseInt(url.searchParams.get("p") || "1", 10) || 1
-        );
-        const ctx = {
-          type: "video",
-          source: "auto",
-          bvid,
-          page
-        };
-        if (merged.mid && merged.season_id) {
-          ctx.mid = merged.mid;
-          ctx.season_id = merged.season_id;
-          ctx.note = "video_has_ugc_season";
-        }
-        return ctx;
-      }
-      if (/\/list\//i.test(path)) {
-        const bvid2 = extractBvid(url.searchParams.get("bvid") || "") || extractBvid(url.pathname) || merged.bvid || "";
-        if (bvid2) {
-          return {
-            type: "video",
-            source: "auto",
-            bvid: bvid2,
-            page: Math.max(
-              1,
-              Number.parseInt(url.searchParams.get("p") || "1", 10) || 1
-            ),
-            ...merged.mid ? { mid: merged.mid } : {},
-            ...merged.season_id ? { season_id: merged.season_id } : {},
-            note: "list_fallback_video"
-          };
-        }
-      }
-    }
-    if (merged.bvid) {
-      return {
-        type: "video",
-        source: "auto",
-        bvid: merged.bvid,
-        page: 1,
-        ...merged.mid ? { mid: merged.mid } : {},
-        ...merged.season_id ? { season_id: merged.season_id } : {},
-        note: "dom_bvid"
-      };
-    }
-    return { type: "unknown", source: "auto", ...pickHintIds(merged) };
-  }
   const SHORTCUT_COMMANDS = [
     {
       id: "toggle-panel",
@@ -286,7 +33,7 @@ var SubBatch = (function(exports) {
     },
     {
       id: "open-processed",
-      label: "AI 处理正文",
+      label: "AI 处理字幕",
       defaultChord: "Ctrl+Alt+Digit1"
     },
     {
@@ -732,7 +479,7 @@ var SubBatch = (function(exports) {
       }
     }
   }
-  const SUBTITLE_EXPORT_ROOT = "loop-zhihu-flow";
+  const SUBTITLE_EXPORT_ROOT = "loop-bilibili-subbatch";
   const SUBTITLE_EXPORT_INDEX_NAME = "index.md";
   const MULTI_PART_TITLE_RE$1 = /^(.*)\s-\sP(\d+)【([\s\S]*)】\s*$/;
   function buildVideoShortUrl(bvid) {
@@ -1736,23 +1483,6 @@ ${prompt.userPromptTemplate}`
     upsertVideoExportIndex,
     videoIndexKey
   }, Symbol.toStringTag, { value: "Module" }));
-  const BILIBILI_SOURCE = "bilibili";
-  const bilibili = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
-    __proto__: null,
-    BILIBILI_SOURCE,
-    cuesToAiText,
-    cuesToSrt,
-    cuesToTxt,
-    detectContext,
-    extractBvid,
-    extractUrlHints,
-    formatClock,
-    formatSrtTimestamp,
-    parseSeconds,
-    pickHintIds,
-    routeVideoKey,
-    toCues
-  }, Symbol.toStringTag, { value: "Module" }));
   function createUserscriptRuntime(host2) {
     return {
       storage: {
@@ -1955,26 +1685,26 @@ ${prompt.userPromptTemplate}`
     return "postprocess";
   }
   const V6_STORAGE_KEYS = {
-    ui: "zhihuan-ui-v2",
-    aiLegacy: "zhihuan-ai-v2",
-    aiProfiles: "zhihuan-ai-profiles-v1",
+    ui: "bili-subbatch-ui-v2",
+    aiLegacy: "bili-subbatch-ai-v2",
+    aiProfiles: "bili-subbatch-ai-profiles-v1",
     /** @deprecated Use aiProfiles. Kept as a source-compatible alias. */
-    aiConfig: "zhihuan-ai-profiles-v1",
-    prompts: "zhihuan-prompts-v1",
-    shortcuts: "zhihuan-shortcuts-v1",
-    postTasks: "zhihuan-post-tasks-v1",
-    knowledgeModel: "zhihuan-knowledge-model-v1",
-    preprocessEnabled: "zhihuan-preprocess-enabled-v1",
-    preprocessModel: "zhihuan-preprocess-model-v1",
-    preprocessConcurrency: "zhihuan-preprocess-concurrency-v1",
-    preprocessTargetMinutes: "zhihuan-preprocess-target-minutes-v1",
-    preprocessOverlapSeconds: "zhihuan-preprocess-overlap-seconds-v1",
-    preprocessMaxChars: "zhihuan-preprocess-max-chars-v1",
-    preprocessRetries: "zhihuan-preprocess-retries-v1",
-    autoCapture: "zhihuan-auto-capture-v1",
-    autoAnalyze: "zhihuan-auto-analyze-v1",
-    transcriptFollow: "zhihuan-transcript-follow-v2",
-    playerSubtitle: "zhihuan-player-subtitle-v2"
+    aiConfig: "bili-subbatch-ai-profiles-v1",
+    prompts: "bili-subbatch-prompts-v1",
+    shortcuts: "bili-subbatch-shortcuts-v1",
+    postTasks: "bili-subbatch-post-tasks-v1",
+    knowledgeModel: "bili-subbatch-knowledge-model-v1",
+    preprocessEnabled: "bili-subbatch-preprocess-enabled-v1",
+    preprocessModel: "bili-subbatch-preprocess-model-v1",
+    preprocessConcurrency: "bili-subbatch-preprocess-concurrency-v1",
+    preprocessTargetMinutes: "bili-subbatch-preprocess-target-minutes-v1",
+    preprocessOverlapSeconds: "bili-subbatch-preprocess-overlap-seconds-v1",
+    preprocessMaxChars: "bili-subbatch-preprocess-max-chars-v1",
+    preprocessRetries: "bili-subbatch-preprocess-retries-v1",
+    autoCapture: "bili-subbatch-auto-capture-v1",
+    autoAnalyze: "bili-subbatch-auto-analyze-v1",
+    transcriptFollow: "bili-subbatch-transcript-follow-v2",
+    playerSubtitle: "bili-subbatch-player-subtitle-v2"
   };
   const V6_SCHEMA_VERSIONS = {
     aiProfiles: 4,
@@ -1988,7 +1718,7 @@ ${prompt.userPromptTemplate}`
     knowledge: "builtin-knowledge-drilldown"
   };
   const V6_KNOWLEDGE_DB = {
-    name: "zhihuan-knowledge-v1",
+    name: "bili-subbatch-knowledge-v1",
     version: 1,
     anchorStore: "anchors",
     nodeStore: "nodes"
@@ -2011,6 +1741,177 @@ ${prompt.userPromptTemplate}`
     V6_STORAGE_KEYS,
     isPromptStage,
     normalizePromptStage
+  }, Symbol.toStringTag, { value: "Module" }));
+  function extractBvid(text) {
+    if (!text) return "";
+    const value = String(text).trim();
+    if (!value) return "";
+    const ready = value.match(/^(answer|article|pin)_(\d+)$/i);
+    if (ready?.[1] && ready[2]) return `${ready[1].toLowerCase()}_${ready[2]}`;
+    const answer = value.match(/\/answer\/(\d+)/i);
+    if (answer) return `answer_${answer[1]}`;
+    const pin = value.match(/\/pin\/(\d+)/i);
+    if (pin) return `pin_${pin[1]}`;
+    const article = value.match(/zhuanlan\.zhihu\.com\/p\/(\d+)/i) || (/zhuanlan|article|\/p\/\d+/i.test(value) ? value.match(/\/p\/(\d+)/) : null);
+    if (article) return `article_${article[1]}`;
+    return "";
+  }
+  const extractItemId = extractBvid;
+  function routeVideoKey(bvid, page) {
+    return `${String(bvid || "")}:P${Math.max(1, Number(page) || 1)}`;
+  }
+  const routeItemKey = routeVideoKey;
+  function pickHintIds(hints = {}) {
+    const out = {};
+    if (hints.mid) out.mid = hints.mid;
+    if (hints.season_id) out.season_id = hints.season_id;
+    if (hints.media_id) out.media_id = hints.media_id;
+    if (hints.bvid) out.bvid = hints.bvid;
+    if (hints.keyword) out.keyword = hints.keyword;
+    return out;
+  }
+  function extractUrlHints(href) {
+    const hints = {
+      bvid: "",
+      mid: "",
+      season_id: "",
+      media_id: "",
+      keyword: "",
+      fromVideoPath: false
+    };
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return hints;
+    }
+    hints.bvid = extractBvid(url.href) || "";
+    hints.keyword = (url.searchParams.get("q") || url.searchParams.get("query") || url.searchParams.get("keyword") || "").trim();
+    const people = url.pathname.match(/\/people\/([^/]+)/);
+    if (people?.[1]) hints.mid = decodeURIComponent(people[1]);
+    const collection = url.pathname.match(/\/collection\/(\d+)/);
+    if (collection?.[1]) hints.media_id = collection[1];
+    const question = url.pathname.match(/\/question\/(\d+)/);
+    if (question?.[1]) hints.season_id = question[1];
+    if (/\/answer\/|zhuanlan\.zhihu\.com\/p\/|\/pin\//i.test(url.href)) {
+      hints.fromVideoPath = true;
+    }
+    return hints;
+  }
+  function detectContext(href, hints = {}) {
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return { type: "unknown", source: "auto" };
+    }
+    const host2 = url.hostname.toLowerCase();
+    const path = url.pathname;
+    const merged = {
+      ...extractUrlHints(href),
+      ...Object.fromEntries(
+        Object.entries(hints).filter(([, value]) => value != null && value !== "")
+      )
+    };
+    if (host2 === "zhuanlan.zhihu.com" && /\/p\/\d+/.test(path)) {
+      return {
+        type: "video",
+        source: "auto",
+        bvid: extractBvid(url.href),
+        page: 1,
+        note: "zhuanlan"
+      };
+    }
+    if (/\/question\/\d+\/answer\/\d+/.test(path)) {
+      const ctx = {
+        type: "video",
+        source: "auto",
+        bvid: extractBvid(url.href),
+        page: 1,
+        note: "answer"
+      };
+      if (merged.season_id) ctx.season_id = merged.season_id;
+      return ctx;
+    }
+    if (/\/question\/\d+/.test(path)) {
+      const ctx = {
+        type: "collection",
+        source: "auto",
+        page: 1,
+        note: "question"
+      };
+      const questionId = (path.match(/\/question\/(\d+)/) || [])[1];
+      if (questionId) ctx.season_id = questionId;
+      const itemId = extractBvid(url.href);
+      if (itemId) ctx.bvid = itemId;
+      return ctx;
+    }
+    if (/\/pin\/\d+/.test(path)) {
+      return {
+        type: "video",
+        source: "auto",
+        bvid: extractBvid(url.href),
+        page: 1,
+        note: "pin"
+      };
+    }
+    const people = path.match(/^\/people\/([^/]+)/);
+    if (people?.[1]) {
+      return {
+        type: "user",
+        source: "auto",
+        mid: decodeURIComponent(people[1]),
+        note: "people"
+      };
+    }
+    const collection = path.match(/\/collection\/(\d+)/);
+    if (collection?.[1]) {
+      return { type: "favorite", source: "auto", media_id: collection[1] };
+    }
+    if (/\/search/.test(path)) {
+      const keyword = merged.keyword;
+      if (keyword) return { type: "search", source: "auto", keyword, page: 1 };
+      return { type: "unknown", source: "auto" };
+    }
+    if (merged.bvid) {
+      return {
+        type: "video",
+        source: "auto",
+        bvid: merged.bvid,
+        page: 1,
+        note: "dom_id",
+        ...pickHintIds(merged)
+      };
+    }
+    return { type: "unknown", source: "auto", ...pickHintIds(merged) };
+  }
+  function itemUrlFromId(id, questionId = "") {
+    const match = String(id || "").match(/^(answer|article|pin)_(\d+)$/);
+    if (!match) return "";
+    if (match[1] === "article") return `https://zhuanlan.zhihu.com/p/${match[2]}`;
+    if (match[1] === "pin") return `https://www.zhihu.com/pin/${match[2]}`;
+    if (questionId) return `https://www.zhihu.com/question/${questionId}/answer/${match[2]}`;
+    return `https://www.zhihu.com/answer/${match[2]}`;
+  }
+  const ZHIHU_SOURCE = "zhihu";
+  const zhihu = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
+    __proto__: null,
+    ZHIHU_SOURCE,
+    cuesToAiText,
+    cuesToSrt,
+    cuesToTxt,
+    detectContext,
+    extractBvid,
+    extractItemId,
+    extractUrlHints,
+    formatClock,
+    formatSrtTimestamp,
+    itemUrlFromId,
+    parseSeconds,
+    pickHintIds,
+    routeItemKey,
+    routeVideoKey,
+    toCues
   }, Symbol.toStringTag, { value: "Module" }));
   function parseResponseHeaders(raw) {
     const headers = {};
@@ -2263,12 +2164,13 @@ ${prompt.userPromptTemplate}`
   const host = createUserscriptHost();
   const runtime = createUserscriptRuntime(host);
   const SubBatchMonorepo = {
-    version: "6.8.1",
+    version: "6.9.3",
     runtime,
     host,
     /** Entire pure core namespace — preferred bridge target. */
     core,
-    bilibili,
+    zhihu,
+    bilibili: zhihu,
     schemas,
     detectContext(href, hints) {
       return detectContext(href ?? runtime.page.href(), hints);
@@ -2332,6 +2234,10 @@ ${prompt.userPromptTemplate}`
 // ---- SubBatch maintained full-feature compatibility runtime ----
 
 /**
+ * v6.9.3 — 流程后处理 LLM 改为有序队列：编号 + 拖拽排序，运行顺序与队列一致。
+ * v6.9.2 — 流程抽屉与工作台对齐：预处理 / 对话 / 后处理。
+ * v6.9.1 — 对话增加字幕上下文压缩与旧轮记忆压缩；超长不再只砍开头。
+ * v6.9.0 — AI 工作台新增「对话」阶段（预处理与后处理之间）：对着当前字幕多轮提问，支持 / 命令。
  * v6.8.1 — 重写 HTML 阅读页内置 Prompt：只提取对理解这一期真正有用的内容，去掉排版清单。
  * v6.8.0 — 后处理新增『HTML 阅读页』：模型只产出语义 HTML，本地用 Folio 壳自动渲染并可导出独立页面。
  * v6.6.7 — 字幕库任务条：抓取/扫描可暂停继续；左侧主操作与阅读区导出分层，去掉堆叠按钮。
@@ -2475,6 +2381,22 @@ ${prompt.userPromptTemplate}`
   const DEFAULT_PREPROCESS_PROMPT_ID = "builtin-subtitle-normalizer";
   const DEFAULT_KNOWLEDGE_PROMPT_ID = "builtin-knowledge-drilldown";
   const DEFAULT_HTML_FOLIO_PROMPT_ID = "builtin-html-reading-folio";
+  const STUDIO_CHAT_STORE_KEY = "bili-subbatch-studio-chat-v1";
+  const STUDIO_MODEL_STORE_KEY = "bili-subbatch-studio-model-v1";
+  const STUDIO_CHAT_KEEP_RECENT = 8;
+  const STUDIO_CHAT_CONTEXT_CHARS = 12000;
+  const STUDIO_CHAT_MEMORY_CHARS = 2400;
+  const STUDIO_SLASH_COMMANDS = Object.freeze([
+    Object.freeze({ id: "clear", aliases: ["clear", "清空", "new", "新建"], hint: "清空当前对话" }),
+    Object.freeze({ id: "stop", aliases: ["stop", "停止"], hint: "停止生成" }),
+    Object.freeze({ id: "copy", aliases: ["copy", "复制"], hint: "复制上一条回答" }),
+    Object.freeze({ id: "export", aliases: ["export", "导出"], hint: "导出对话为 Markdown" }),
+    Object.freeze({ id: "compress", aliases: ["compress", "压缩"], hint: "立刻压缩旧对话记忆" }),
+    Object.freeze({ id: "memory", aliases: ["memory", "记忆"], hint: "查看当前压缩记忆" }),
+    Object.freeze({ id: "raw", aliases: ["raw", "原文"], hint: "改用原始正文当上下文" }),
+    Object.freeze({ id: "norm", aliases: ["norm", "规范化"], hint: "改用规范化稿当上下文" }),
+    Object.freeze({ id: "help", aliases: ["help", "帮助"], hint: "列出可用命令" }),
+  ]);
   const PREPROCESS_ENABLED_STORE_KEY = "zhihuan-preprocess-enabled-v1";
   const PREPROCESS_MODEL_STORE_KEY = "zhihuan-preprocess-model-v1";
   const PREPROCESS_CONCURRENCY_STORE_KEY = "zhihuan-preprocess-concurrency-v1";
@@ -5275,6 +5197,16 @@ ${prompt.userPromptTemplate}`
     preprocessMaxChars: loadBoundedNumberSetting(PREPROCESS_MAX_CHARS_STORE_KEY, PREPROCESS_DEFAULT_MAX_CHARS, 8000, 60000),
     preprocessRetries: loadBoundedNumberSetting(PREPROCESS_RETRIES_STORE_KEY, PREPROCESS_DEFAULT_RETRIES, 0, 4),
     preprocessRun: null, // shared subtitle normalization stage for current session
+    studioBusy: false,
+    studioRuntime: null,
+    studioMessages: [],
+    studioMemory: "",
+    studioMemoryUntilId: "",
+    studioMemoryTurns: 0,
+    studioLastContextMeta: null,
+    studioContextPref: "auto", // auto | raw | processed
+    studioModelId: String(storageGet(STUDIO_MODEL_STORE_KEY, "") || ""),
+    studioSlashIndex: 0,
     forcePreprocessOnce: false,
     aiViewingPreprocess: false, // legacy bridge; v5.8 input preview lives in drawer
     postTasks: [], // output artifacts: each POST Prompt + selected LLMs
@@ -5400,7 +5332,7 @@ ${prompt.userPromptTemplate}`
       dock: null, // null | 'left' | 'right'
       dockExpanded: false,
       view: "ai", // ai | subs | knowledge | settings
-      aiStage: "preprocess", // preprocess | postprocess
+      aiStage: "preprocess", // preprocess | chat | postprocess
       settingsTab: "prompt", // prompt | llm | shortcuts | appearance
       promptStage: "preprocess", // preprocess | postprocess | knowledge
       noteFont: 17,
@@ -5462,7 +5394,7 @@ ${prompt.userPromptTemplate}`
         dock: o.dock === "left" || o.dock === "right" ? o.dock : null,
         dockExpanded: false,
         view: ["ai", "subs", "knowledge", "settings"].includes(o.view) ? o.view : "ai",
-        aiStage: ["preprocess", "postprocess"].includes(o.aiStage) ? o.aiStage : "preprocess",
+        aiStage: ["preprocess", "chat", "postprocess"].includes(o.aiStage) ? o.aiStage : "preprocess",
         settingsTab: ["prompt", "llm", "shortcuts", "appearance"].includes(o.settingsTab) ? o.settingsTab : "prompt",
         promptStage: ["preprocess", "postprocess", "knowledge"].includes(o.promptStage) ? o.promptStage : "preprocess",
         noteFont: Math.max(NOTE_FONT_MIN, Math.min(NOTE_FONT_MAX, Number(o.noteFont) || 17)),
@@ -6630,6 +6562,71 @@ ${prompt.userPromptTemplate}`
         overflow: hidden;
       }
       #${PANEL_ID} .bsb-ai-stream .bsb-ai-raw { display: none !important; }
+      #${PANEL_ID} .bsb-studio-dock {
+        display: none; position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+        padding: 8px 10px 10px;
+        border-top: 1px solid color-mix(in srgb, var(--ctp-surface0) 75%, transparent);
+        background: color-mix(in srgb, var(--ctp-mantle) 92%, transparent);
+      }
+      #${PANEL_ID} .bsb-ai-canvas-wrap.is-studio .bsb-studio-dock { display: block; }
+      #${PANEL_ID} .bsb-ai-canvas-wrap.is-studio .bsb-ai-stream { bottom: 88px; }
+      #${PANEL_ID} .bsb-ai-canvas-wrap.is-studio .bsb-jump-latest { display: none; }
+      #${PANEL_ID} .bsb-studio-composer {
+        display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: end;
+      }
+      #${PANEL_ID} .bsb-studio-composer textarea {
+        width: 100%; min-height: 40px; max-height: 120px; resize: none;
+        padding: 9px 11px; border-radius: 12px; line-height: 1.45;
+        border: 1px solid color-mix(in srgb, var(--ctp-surface1) 70%, transparent);
+        background: color-mix(in srgb, var(--ctp-base) 70%, transparent);
+        color: var(--ctp-text); font: inherit; font-size: 12.5px;
+      }
+      #${PANEL_ID} .bsb-studio-composer textarea:focus {
+        outline: 0; border-color: color-mix(in srgb, var(--ctp-lavender) 50%, transparent);
+      }
+      #${PANEL_ID} .bsb-studio-composer .bsb-btn { height: 40px; padding: 0 14px; border-radius: 12px; }
+      #${PANEL_ID} .bsb-studio-slash {
+        position: absolute; left: 10px; right: 78px; bottom: calc(100% - 6px);
+        max-height: 220px; overflow: auto; padding: 6px;
+        border-radius: 12px;
+        border: 1px solid color-mix(in srgb, var(--ctp-surface1) 60%, transparent);
+        background: color-mix(in srgb, var(--ctp-base) 96%, transparent);
+        box-shadow: 0 12px 32px color-mix(in srgb, var(--ctp-crust) 45%, transparent);
+      }
+      #${PANEL_ID} .bsb-studio-slash[hidden] { display: none !important; }
+      #${PANEL_ID} .bsb-studio-slash button {
+        display: grid; grid-template-columns: 5.5rem minmax(0,1fr); gap: 8px; align-items: center;
+        width: 100%; text-align: left; padding: 7px 8px; border: 0; border-radius: 8px;
+        background: transparent; color: var(--ctp-text); cursor: pointer; font: inherit;
+      }
+      #${PANEL_ID} .bsb-studio-slash button.active,
+      #${PANEL_ID} .bsb-studio-slash button:hover {
+        background: color-mix(in srgb, var(--ctp-lavender) 12%, var(--ctp-surface0));
+      }
+      #${PANEL_ID} .bsb-studio-slash code {
+        font-size: 11.5px; font-weight: 750; color: var(--ctp-lavender);
+      }
+      #${PANEL_ID} .bsb-studio-slash span { font-size: 11px; color: var(--ctp-overlay1); }
+      #${PANEL_ID} .bsb-studio-thread { display: grid; gap: 14px; padding: 8px 4px 20px; }
+      #${PANEL_ID} .bsb-studio-msg { max-width: 92%; }
+      #${PANEL_ID} .bsb-studio-msg.user { justify-self: end; }
+      #${PANEL_ID} .bsb-studio-msg.user .bsb-studio-bubble {
+        padding: 9px 12px; border-radius: 14px 14px 4px 14px;
+        background: color-mix(in srgb, var(--ctp-lavender) 16%, var(--ctp-surface0));
+        color: var(--ctp-text); font-size: 13px; line-height: 1.55; white-space: pre-wrap;
+      }
+      #${PANEL_ID} .bsb-studio-msg.assistant { justify-self: start; width: min(100%, 44rem); }
+      #${PANEL_ID} .bsb-studio-msg.assistant .bsb-studio-bubble {
+        font-size: 13.5px; line-height: 1.65; color: var(--ctp-text);
+      }
+      #${PANEL_ID} .bsb-studio-msg.system {
+        justify-self: center; max-width: 28rem; text-align: center;
+        font-size: 11.5px; color: var(--ctp-overlay1); line-height: 1.5;
+      }
+      #${PANEL_ID} .bsb-studio-role {
+        display: block; margin-bottom: 4px; font-size: 10px; font-weight: 750;
+        letter-spacing: .08em; text-transform: uppercase; color: var(--ctp-overlay0);
+      }
 
       /*
        * 唯一滚动层：绝对定位铺满画布，height 明确，overflow-y: scroll
@@ -7976,6 +7973,39 @@ ${prompt.userPromptTemplate}`
       #${PANEL_ID} .bsb-output-task-index { width:24px; height:24px; display:grid; place-items:center; flex:0 0 auto; border-radius:8px; background:var(--ctp-surface0); color:var(--ctp-overlay1); font-size:9.5px; font-weight:850; }
       #${PANEL_ID} .bsb-output-task-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; font-weight:800; }
       #${PANEL_ID} .bsb-model-picks { display:flex; flex-wrap:wrap; gap:6px; margin-top:7px; }
+      #${PANEL_ID} .bsb-model-order { display:grid; gap:8px; margin-top:7px; }
+      #${PANEL_ID} .bsb-model-rank-list { display:flex; flex-direction:column; gap:5px; }
+      #${PANEL_ID} .bsb-model-rank {
+        display:grid; grid-template-columns:14px 28px minmax(0,1fr) 22px; align-items:center; gap:6px;
+        min-height:32px; padding:0 6px 0 8px; user-select:none;
+        border:1px solid color-mix(in srgb,var(--ctp-blue) 32%,var(--ctp-surface1));
+        border-radius:10px; background:color-mix(in srgb,var(--ctp-blue) 10%,var(--ctp-base));
+        color:var(--ctp-text);
+      }
+      #${PANEL_ID} .bsb-model-rank[draggable="true"] { cursor:grab; }
+      #${PANEL_ID} .bsb-model-rank.dragging { opacity:.45; cursor:grabbing; }
+      #${PANEL_ID} .bsb-model-rank.drag-over {
+        border-color:color-mix(in srgb,var(--ctp-sapphire) 55%,transparent);
+        box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ctp-sapphire) 30%,transparent);
+      }
+      #${PANEL_ID} .bsb-model-rank-handle { color:var(--ctp-overlay0); font-size:12px; letter-spacing:-1px; }
+      #${PANEL_ID} .bsb-model-rank-n {
+        width:22px; height:18px; display:grid; place-items:center; border-radius:6px;
+        background:var(--ctp-lavender); color:var(--ctp-crust); font-size:9px; font-weight:850;
+      }
+      #${PANEL_ID} .bsb-model-rank-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; font-weight:700; }
+      #${PANEL_ID} .bsb-model-rank-remove {
+        width:22px; height:22px; border:0; border-radius:7px; background:transparent;
+        color:var(--ctp-overlay1); cursor:pointer; font-size:14px; line-height:1;
+      }
+      #${PANEL_ID} .bsb-model-rank-remove:hover { color:var(--ctp-red); background:color-mix(in srgb,var(--ctp-red) 12%,transparent); }
+      #${PANEL_ID} .bsb-model-add-list { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+      #${PANEL_ID} .bsb-model-add {
+        min-height:28px; padding:0 9px; border-radius:999px; cursor:pointer; font-size:10.5px; font-weight:650;
+        border:1px dashed color-mix(in srgb,var(--ctp-overlay0) 45%,transparent);
+        background:transparent; color:var(--ctp-subtext0);
+      }
+      #${PANEL_ID} .bsb-model-add:hover { color:var(--ctp-text); border-color:var(--ctp-lavender); background:color-mix(in srgb,var(--ctp-lavender) 10%,transparent); }
       #${PANEL_ID} .bsb-model-pick {
         position:relative; display:inline-flex; align-items:center; gap:6px; min-height:30px; padding:0 9px;
         border:1px solid color-mix(in srgb,var(--ctp-surface1) 75%,transparent); border-radius:999px;
@@ -9089,7 +9119,9 @@ ${prompt.userPromptTemplate}`
                 <div class="bsb-ai-stage-tabs" data-role="ai-stage-tabs" aria-label="AI 处理阶段">
                   <button type="button" data-ai-stage="preprocess" class="active"><span class="bsb-stage-index">1</span><span><strong>预处理</strong><small>字幕整理</small></span></button>
                   <span class="bsb-stage-connector">→</span>
-                  <button type="button" data-ai-stage="postprocess"><span class="bsb-stage-index">2</span><span><strong>后处理</strong><small>Mermaid / HTML 页</small></span></button>
+                  <button type="button" data-ai-stage="chat"><span class="bsb-stage-index">2</span><span><strong>对话</strong><small>对着字幕聊</small></span></button>
+                  <span class="bsb-stage-connector">→</span>
+                  <button type="button" data-ai-stage="postprocess"><span class="bsb-stage-index">3</span><span><strong>后处理</strong><small>Mermaid / HTML 页</small></span></button>
                 </div>
                 <div class="bsb-ai-compact-stats bsb-chips" data-role="ai-chips" title="当前选择状态">
                   <span class="bsb-chip">选 <em data-role="chip-sel">0</em></span>
@@ -9100,7 +9132,7 @@ ${prompt.userPromptTemplate}`
               <div class="bsb-ai-command-actions">
                 <button type="button" class="bsb-btn ghost" data-act="ai-flow-drawer" title="配置预处理和后处理流程">流程</button>
                 <button type="button" class="bsb-btn danger" data-act="ai-stop" style="display:none">停止</button>
-                <button type="button" class="bsb-btn accent" data-act="ai-send" title="按照当前处理方案运行">运行</button>
+                <button type="button" class="bsb-btn accent" data-act="ai-send" data-pipeline-action title="按照当前处理方案运行">运行</button>
               </div>
             </div>
             <div class="bsb-preprocess-nav" data-role="ai-preprocess-nav" aria-label="预处理字幕导航">
@@ -9135,6 +9167,9 @@ ${prompt.userPromptTemplate}`
                   <button type="button" class="bsb-mini" data-postprocess-action data-act="ai-regenerate-current" title="只重新生成当前产物的当前模型版本" hidden>重试</button>
                   <button type="button" class="bsb-mini" data-postprocess-action data-act="ai-copy" title="复制当前输出" hidden>复制</button>
                   <button type="button" class="bsb-mini" data-postprocess-action data-act="ai-export" title="导出当前产物（HTML 页或 Markdown）" hidden>导出</button>
+                  <button type="button" class="bsb-mini" data-studio-action data-act="studio-clear" title="清空当前对话" hidden>清空</button>
+                  <button type="button" class="bsb-mini" data-studio-action data-act="studio-copy" title="复制上一条回答" hidden>复制</button>
+                  <button type="button" class="bsb-mini" data-studio-action data-act="studio-export" title="导出对话" hidden>导出</button>
                   <button type="button" class="bsb-mini" data-act="ai-font-dec" title="减小正文字号">A−</button>
                   <button type="button" class="bsb-mini" data-act="ai-font-inc" title="增大正文字号">A+</button>
                   <button type="button" class="bsb-mini" data-act="ai-top" title="回到顶部">顶部</button>
@@ -9154,6 +9189,13 @@ ${prompt.userPromptTemplate}`
                   <div class="bsb-ai-anchor" data-role="ai-anchor"></div>
                 </div>
                 <button type="button" class="bsb-jump-latest" data-act="ai-jump" title="跳到最新输出">↓ 最新</button>
+              </div>
+              <div class="bsb-studio-dock" data-role="studio-dock" hidden>
+                <div class="bsb-studio-slash" data-role="studio-slash" hidden></div>
+                <div class="bsb-studio-composer">
+                  <textarea data-role="studio-input" rows="1" placeholder="对着这一期提问… 输入 / 使用命令"></textarea>
+                  <button type="button" class="bsb-btn accent" data-act="studio-send" title="发送">发送</button>
+                </div>
               </div>
             </div>
           </section>
@@ -9504,6 +9546,50 @@ ${prompt.userPromptTemplate}`
       renderAiList(root);
     }, 60));
     bindConfigListDrag(root);
+    bindFlowModelDrag(root);
+    const studioInput = root.querySelector('[data-role="studio-input"]');
+    if (studioInput) {
+      studioInput.addEventListener("input", () => {
+        studioInput.style.height = "auto";
+        studioInput.style.height = `${Math.min(120, Math.max(40, studioInput.scrollHeight))}px`;
+        renderStudioSlashMenu();
+      });
+      studioInput.addEventListener("keydown", (e) => {
+        const menu = root.querySelector('[data-role="studio-slash"]');
+        const open = menu && !menu.hidden;
+        const items = open ? Array.from(menu.querySelectorAll("[data-studio-slash]")) : [];
+        if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+          e.preventDefault();
+          const delta = e.key === "ArrowDown" ? 1 : -1;
+          state.studioSlashIndex = (state.studioSlashIndex + delta + items.length) % Math.max(1, items.length);
+          renderStudioSlashMenu();
+          return;
+        }
+        if (open && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
+          e.preventDefault();
+          const active = items[state.studioSlashIndex] || items[0];
+          if (active) {
+            studioInput.value = "";
+            hideStudioSlashMenu();
+            runStudioSlash(active.dataset.studioSlash);
+          }
+          return;
+        }
+        if (e.key === "Escape" && open) {
+          e.preventDefault();
+          hideStudioSlashMenu();
+          return;
+        }
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          const text = String(studioInput.value || "");
+          studioInput.value = "";
+          studioInput.style.height = "40px";
+          hideStudioSlashMenu();
+          sendStudioChat(text).catch((error) => setStatus(`对话失败：${error?.message || error}`, "err"));
+        }
+      });
+    }
     root.querySelector('[data-role="knowledge-search"]')?.addEventListener("input", debounce((e) => {
       state.knowledgeSearch = String(e.target.value || "");
       renderKnowledgeWorkspace().catch(() => {});
@@ -9656,6 +9742,21 @@ ${prompt.userPromptTemplate}`
         state.preprocessRetries = saveBoundedNumberSetting(PREPROCESS_RETRIES_STORE_KEY, preRetries.value, PREPROCESS_DEFAULT_RETRIES, 0, 4);
         return;
       }
+      const studioModel = e.target.closest?.("[data-flow-studiomodel]");
+      if (studioModel) {
+        state.studioModelId = String(studioModel.value || "");
+        storageSet(STUDIO_MODEL_STORE_KEY, state.studioModelId);
+        renderAiFlowDrawer();
+        return;
+      }
+      const studioContext = e.target.closest?.("[data-flow-studiocontext]");
+      if (studioContext) {
+        const next = String(studioContext.value || "auto");
+        state.studioContextPref = ["raw", "processed"].includes(next) ? next : "auto";
+        persistStudioChat();
+        if (currentAiWorkbenchStage() === "chat") renderStudioCanvas();
+        return;
+      }
       const taskCard = e.target.closest?.("[data-flow-task-id]");
       if (taskCard) {
         const taskId = String(taskCard.dataset.flowTaskId || "");
@@ -9664,13 +9765,6 @@ ${prompt.userPromptTemplate}`
         if (!task) return;
         const promptSelect = e.target.closest?.("[data-flow-task-prompt]");
         if (promptSelect) task.promptId = String(promptSelect.value || "");
-        const modelToggle = e.target.closest?.("[data-flow-task-model]");
-        if (modelToggle) {
-          const modelId = String(modelToggle.dataset.flowTaskModel || "");
-          const set = new Set(task.modelIds || []);
-          if (modelToggle.checked) set.add(modelId); else set.delete(modelId);
-          task.modelIds = [...set];
-        }
         savePostTasks(tasks);
       }
     });
@@ -9847,6 +9941,15 @@ ${prompt.userPromptTemplate}`
       if (inputView) { e.preventDefault(); state.aiInputView = String(inputView.dataset.inputView || "raw"); renderAiInputDrawer(); return; }
       const aiStageTab = e.target.closest?.("[data-ai-stage]");
       if (aiStageTab) { e.preventDefault(); setAiWorkbenchStage(aiStageTab.dataset.aiStage).catch((error) => setStatus(`切换 AI 阶段失败: ${error?.message || error}`, "err")); return; }
+      const studioSlash = e.target.closest?.("[data-studio-slash]");
+      if (studioSlash) {
+        e.preventDefault();
+        const input = root.querySelector('[data-role="studio-input"]');
+        if (input) input.value = "";
+        hideStudioSlashMenu();
+        runStudioSlash(studioSlash.dataset.studioSlash);
+        return;
+      }
       const preprocessView = e.target.closest?.("[data-ai-preprocess-view]");
       if (preprocessView) { e.preventDefault(); state.aiInputView = String(preprocessView.dataset.aiPreprocessView || "raw"); renderPreprocessCanvas().catch((error) => setStatus(`打开字幕失败: ${error?.message || error}`, "err")); return; }
       const outputTask = e.target.closest?.("[data-ai-output-task]");
@@ -9857,6 +9960,37 @@ ${prompt.userPromptTemplate}`
         const id = String(taskRemove.dataset.flowTaskRemove || "");
         savePostTasks(currentPostTasks().filter((t) => t.id !== id));
         renderAiFlowDrawer();
+        return;
+      }
+      const modelAdd = e.target.closest?.("[data-flow-task-model-add]");
+      if (modelAdd) {
+        e.preventDefault();
+        const card = modelAdd.closest?.("[data-flow-task-id]");
+        const taskId = String(card?.dataset.flowTaskId || "");
+        const modelId = String(modelAdd.dataset.flowTaskModelAdd || "");
+        const tasks = currentPostTasks().map((t) => ({ ...t, modelIds: [...(t.modelIds || [])] }));
+        const task = tasks.find((t) => t.id === taskId);
+        if (task && modelId && !task.modelIds.includes(modelId)) {
+          task.modelIds.push(modelId);
+          savePostTasks(tasks);
+          renderAiFlowDrawer();
+        }
+        return;
+      }
+      const modelRemove = e.target.closest?.("[data-flow-task-model-remove]");
+      if (modelRemove) {
+        e.preventDefault();
+        e.stopPropagation();
+        const card = modelRemove.closest?.("[data-flow-task-id]");
+        const taskId = String(card?.dataset.flowTaskId || "");
+        const modelId = String(modelRemove.dataset.flowTaskModelRemove || "");
+        const tasks = currentPostTasks().map((t) => ({ ...t, modelIds: [...(t.modelIds || [])] }));
+        const task = tasks.find((t) => t.id === taskId);
+        if (task && modelId) {
+          task.modelIds = task.modelIds.filter((id) => id !== modelId);
+          savePostTasks(tasks);
+          renderAiFlowDrawer();
+        }
         return;
       }
       const editorAction = e.target.closest?.('[data-role="prompt-editor"] button[data-act], [data-role="ai-editor"] button[data-act]');
@@ -11181,11 +11315,27 @@ ${prompt.userPromptTemplate}`
       return;
     }
     if (act === "ai-stop") {
+      if (state.studioBusy) {
+        abortStudioRequest();
+        setStatus("正在停止对话生成…");
+        return;
+      }
       state.aiAbort = true;
       abortAllAiRuns();
       setStatus("正在停止 AI Pipeline（预处理 + 后处理）…");
       return;
     }
+    if (act === "studio-send") {
+      const input = ensurePanel().querySelector('[data-role="studio-input"]');
+      const text = String(input?.value || "");
+      if (input) input.value = "";
+      hideStudioSlashMenu();
+      await sendStudioChat(text);
+      return;
+    }
+    if (act === "studio-clear") { studioClearChat(); return; }
+    if (act === "studio-copy") { studioCopyLast(); return; }
+    if (act === "studio-export") { studioExportChat(); return; }
     if (act === "ai-toggle") {
       toggleAiPanel();
       return;
@@ -13415,6 +13565,73 @@ ${prompt.userPromptTemplate}`
     });
   }
 
+  function bindFlowModelDrag(root) {
+    if (!root || root._bsbFlowModelDragBound) return;
+    root._bsbFlowModelDragBound = true;
+    let drag = null;
+
+    const clearDragUi = () => {
+      root.querySelectorAll(".bsb-model-rank.dragging, .bsb-model-rank.drag-over").forEach((el) => {
+        el.classList.remove("dragging", "drag-over");
+      });
+    };
+
+    root.addEventListener("dragstart", (e) => {
+      const item = e.target.closest?.(".bsb-model-rank[draggable='true']");
+      if (!item || !root.contains(item)) return;
+      const card = item.closest?.("[data-flow-task-id]");
+      const id = String(item.dataset.flowModelId || "");
+      if (!card || !id) return;
+      if (e.target.closest?.("[data-flow-task-model-remove]")) {
+        e.preventDefault();
+        return;
+      }
+      drag = { id, taskId: String(card.dataset.flowTaskId || ""), card };
+      item.classList.add("dragging");
+      try {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", id);
+      } catch (_) { /* ignore */ }
+    });
+
+    root.addEventListener("dragend", () => {
+      clearDragUi();
+      drag = null;
+    });
+
+    root.addEventListener("dragover", (e) => {
+      if (!drag) return;
+      const item = e.target.closest?.(".bsb-model-rank[draggable='true']");
+      const card = item?.closest?.("[data-flow-task-id]");
+      if (!item || !card || String(card.dataset.flowTaskId || "") !== drag.taskId) return;
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = "move"; } catch (_) { /* ignore */ }
+      card.querySelectorAll(".bsb-model-rank.drag-over").forEach((el) => {
+        if (el !== item) el.classList.remove("drag-over");
+      });
+      if (String(item.dataset.flowModelId || "") !== drag.id) item.classList.add("drag-over");
+    });
+
+    root.addEventListener("drop", (e) => {
+      if (!drag) return;
+      const item = e.target.closest?.(".bsb-model-rank[draggable='true']");
+      const card = item?.closest?.("[data-flow-task-id]");
+      if (!item || !card || String(card.dataset.flowTaskId || "") !== drag.taskId) return;
+      e.preventDefault();
+      const fromId = drag.id;
+      const toId = String(item.dataset.flowModelId || "");
+      const taskId = drag.taskId;
+      clearDragUi();
+      drag = null;
+      if (!fromId || !toId || fromId === toId) return;
+      const tasks = currentPostTasks().map((t) => ({ ...t, modelIds: [...(t.modelIds || [])] }));
+      const task = tasks.find((t) => t.id === taskId);
+      if (!task) return;
+      task.modelIds = reorderIds(task.modelIds, fromId, toId);
+      savePostTasks(tasks);
+    });
+  }
+
   function renderPromptList(root) {
     const host = root?.querySelector('[data-role="prompt-list"]');
     if (!host) return;
@@ -13654,6 +13871,18 @@ ${prompt.userPromptTemplate}`
     const ready = all.filter((p) => p.apiKey && p.baseUrl && p.model);
     const selected = ready.find((p) => p.id === state.preprocessModelId);
     return selected || ready.find((p) => p.enabled) || ready[0] || null;
+  }
+
+  function getStudioModelConfig(profiles) {
+    const all = Array.isArray(profiles) && profiles.length ? profiles : (state.aiProfiles?.length ? state.aiProfiles : loadAiProfiles());
+    const ready = all.filter((p) => p.apiKey && p.baseUrl && p.model);
+    const selected = ready.find((p) => p.id === state.studioModelId);
+    const fallback = selected || getPreprocessModelConfig(all) || knowledgeGetModelConfig() || ready.find((p) => p.enabled) || ready[0] || null;
+    if (fallback && state.studioModelId !== fallback.id) {
+      state.studioModelId = fallback.id;
+      storageSet(STUDIO_MODEL_STORE_KEY, fallback.id);
+    }
+    return fallback;
   }
 
   function loadAiConfig() {
@@ -13908,8 +14137,553 @@ ${prompt.userPromptTemplate}`
     return run?.promptName || promptForTask(task)?.name || "未命名产物";
   }
 
+  function loadStudioChatStore() {
+    try {
+      const raw = storageGet(STUDIO_CHAT_STORE_KEY, null);
+      if (!raw) return {};
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function persistStudioChat(routeKey = currentRouteVideoKey()) {
+    const key = String(routeKey || "").trim();
+    if (!key) return;
+    const store = loadStudioChatStore();
+    store[key] = {
+      messages: (state.studioMessages || []).slice(-40),
+      memory: String(state.studioMemory || ""),
+      memoryUntilId: String(state.studioMemoryUntilId || ""),
+      memoryTurns: Number(state.studioMemoryTurns) || 0,
+      contextPref: state.studioContextPref || "auto",
+      updatedAt: Date.now(),
+    };
+    const keys = Object.keys(store).sort((a, b) => (store[b].updatedAt || 0) - (store[a].updatedAt || 0));
+    for (const extra of keys.slice(24)) delete store[extra];
+    try { storageSet(STUDIO_CHAT_STORE_KEY, JSON.stringify(store)); } catch (_) { /* ignore */ }
+  }
+
+  function loadStudioChat(routeKey = currentRouteVideoKey()) {
+    const key = String(routeKey || "").trim();
+    const entry = key ? loadStudioChatStore()[key] : null;
+    state.studioMessages = Array.isArray(entry?.messages) ? entry.messages : [];
+    state.studioMemory = String(entry?.memory || "");
+    state.studioMemoryUntilId = String(entry?.memoryUntilId || "");
+    state.studioMemoryTurns = Number(entry?.memoryTurns) || 0;
+    state.studioLastContextMeta = null;
+    state.studioContextPref = ["raw", "processed"].includes(entry?.contextPref) ? entry.contextPref : "auto";
+  }
+
+  function studioTranscriptContext() {
+    const processed = currentInputPreviewText("processed");
+    const raw = currentInputPreviewText("raw");
+    const pref = state.studioContextPref;
+    if (pref === "raw") return { text: raw, source: "原始正文" };
+    if (pref === "processed") return { text: processed || raw, source: processed ? "规范化稿" : "原始正文" };
+    return { text: processed || raw, source: processed ? "规范化稿" : "原始正文" };
+  }
+
+  function clipStudioContext(text) {
+    const packed = compressStudioTranscript(text, "");
+    return packed.text;
+  }
+
+  function studioQueryTokens(...parts) {
+    const raw = parts.filter(Boolean).join(" ").toLowerCase();
+    return raw
+      .split(/[^\u4e00-\u9fffA-Za-z0-9_]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+  }
+
+  function splitStudioTranscriptChunks(text) {
+    const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    const chunks = [];
+    let buf = [];
+    const flush = () => {
+      const value = buf.join("\n").trim();
+      if (value) chunks.push(value);
+      buf = [];
+    };
+    for (const line of lines) {
+      const trimmed = line.trim();
+      const boundary = !trimmed
+        || /^#{1,4}\s/.test(trimmed)
+        || /^\[BV/i.test(trimmed)
+        || /^===\s/.test(trimmed);
+      if (boundary && buf.length) flush();
+      if (trimmed) buf.push(line);
+      if (buf.join("\n").length >= 720) flush();
+    }
+    flush();
+    return chunks;
+  }
+
+  function scoreStudioChunk(chunk, tokens) {
+    const low = String(chunk || "").toLowerCase();
+    let score = 0;
+    for (const token of tokens) {
+      if (!low.includes(token)) continue;
+      score += token.length >= 4 ? 2 : 1;
+    }
+    if (/^#{1,4}\s/.test(chunk.trim())) score += 0.4;
+    return score;
+  }
+
+  function compressStudioTranscript(text, query, budget = STUDIO_CHAT_CONTEXT_CHARS) {
+    const value = String(text || "");
+    if (!value) {
+      return { text: "", compressed: false, original: 0, kept: 0, chunks: 0, total: 0 };
+    }
+    if (value.length <= budget) {
+      return { text: value, compressed: false, original: value.length, kept: value.length, chunks: 1, total: 1 };
+    }
+    const chunks = splitStudioTranscriptChunks(value);
+    const tokens = studioQueryTokens(query);
+    const selected = new Set();
+    const head = Math.min(2, chunks.length);
+    for (let i = 0; i < head; i++) selected.add(i);
+    const ranked = chunks
+      .map((chunk, index) => ({ chunk, index, score: scoreStudioChunk(chunk, tokens) }))
+      .filter((row) => !selected.has(row.index))
+      .sort((a, b) => b.score - a.score || a.index - b.index);
+    let used = [...selected].reduce((sum, index) => sum + chunks[index].length, 0);
+    for (const row of ranked) {
+      if (row.score <= 0 && used > budget * 0.55) continue;
+      if (used + row.chunk.length > budget) continue;
+      selected.add(row.index);
+      used += row.chunk.length;
+      if (used >= budget * 0.94) break;
+    }
+    const ordered = [...selected].sort((a, b) => a - b);
+    const parts = [];
+    let prev = -2;
+    for (const index of ordered) {
+      if (index !== prev + 1) parts.push("…");
+      parts.push(chunks[index]);
+      prev = index;
+    }
+    return {
+      text: parts.join("\n\n"),
+      compressed: true,
+      original: value.length,
+      kept: used,
+      chunks: selected.size,
+      total: chunks.length,
+    };
+  }
+
+  function clipStudioSnippet(text, max) {
+    const value = String(text || "").replace(/\s+/g, " ").trim();
+    if (value.length <= max) return value;
+    return `${value.slice(0, Math.max(0, max - 1))}…`;
+  }
+
+  function compactStudioMemoryText(text, budget = STUDIO_CHAT_MEMORY_CHARS) {
+    const lines = String(text || "").split("\n").map((line) => line.trim()).filter(Boolean);
+    if (!lines.length) return "";
+    const kept = [];
+    let used = 0;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (used + line.length + 1 > budget && kept.length) break;
+      kept.unshift(line);
+      used += line.length + 1;
+    }
+    return kept.join("\n");
+  }
+
+  function refreshStudioMemory() {
+    const all = (state.studioMessages || []).filter((msg) => (
+      (msg.role === "user" || msg.role === "assistant")
+      && msg.content
+      && msg.status !== "running"
+    ));
+    if (all.length <= STUDIO_CHAT_KEEP_RECENT) return false;
+    const foldable = all.slice(0, -STUDIO_CHAT_KEEP_RECENT);
+    const lastId = String(state.studioMemoryUntilId || "");
+    const already = lastId ? foldable.findIndex((msg) => msg.id === lastId) : -1;
+    const fresh = already >= 0 ? foldable.slice(already + 1) : foldable;
+    if (!fresh.length) return !!state.studioMemory;
+    const bullets = fresh.map((msg) => (
+      msg.role === "user"
+        ? `- 问：${clipStudioSnippet(msg.content, 72)}`
+        : `- 答：${clipStudioSnippet(msg.content, 140)}`
+    ));
+    state.studioMemory = compactStudioMemoryText(
+      [state.studioMemory, ...bullets].filter(Boolean).join("\n"),
+    );
+    state.studioMemoryUntilId = foldable[foldable.length - 1]?.id || lastId;
+    state.studioMemoryTurns = foldable.length;
+    return true;
+  }
+
+  function matchStudioSlash(query) {
+    const q = String(query || "").replace(/^\//, "").trim().toLowerCase();
+    return STUDIO_SLASH_COMMANDS.filter((cmd) => !q || cmd.aliases.some((a) => a.startsWith(q) || a.includes(q)));
+  }
+
+  function parseStudioSlashInput(text) {
+    const hit = String(text || "").trim().match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
+    if (!hit) return null;
+    const token = String(hit[1] || "").toLowerCase();
+    const cmd = STUDIO_SLASH_COMMANDS.find((c) => c.aliases.includes(token));
+    return cmd ? { cmd, rest: String(hit[2] || "").trim() } : null;
+  }
+
+  function studioLastAssistantText() {
+    const msgs = state.studioMessages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === "assistant" && msgs[i].content) return String(msgs[i].content);
+    }
+    return "";
+  }
+
+  function renderStudioSlashMenu() {
+    const root = document.getElementById(PANEL_ID);
+    const menu = root?.querySelector('[data-role="studio-slash"]');
+    const input = root?.querySelector('[data-role="studio-input"]');
+    if (!menu || !input) return;
+    const value = String(input.value || "");
+    const typingCommand = /^\/[^\s]*$/.test(value);
+    if (!typingCommand) {
+      menu.hidden = true;
+      return;
+    }
+    const items = matchStudioSlash(value);
+    if (!items.length) {
+      menu.hidden = true;
+      return;
+    }
+    if (state.studioSlashIndex >= items.length) state.studioSlashIndex = 0;
+    menu.hidden = false;
+    menu.innerHTML = items.map((cmd, i) => (
+      `<button type="button" class="${i === state.studioSlashIndex ? "active" : ""}" data-studio-slash="${escapeAttr(cmd.id)}"><code>/${escapeHtml(cmd.aliases[0])}</code><span>${escapeHtml(cmd.hint)}</span></button>`
+    )).join("");
+  }
+
+  function hideStudioSlashMenu() {
+    const menu = document.getElementById(PANEL_ID)?.querySelector('[data-role="studio-slash"]');
+    if (menu) menu.hidden = true;
+  }
+
+  function studioMessageHtml(msg) {
+    const role = msg.role === "user" ? "user" : msg.role === "system" ? "system" : "assistant";
+    if (role === "system") {
+      return `<div class="bsb-studio-msg system">${escapeHtml(msg.content || "")}</div>`;
+    }
+    if (role === "user") {
+      return `<div class="bsb-studio-msg user"><span class="bsb-studio-role">你</span><div class="bsb-studio-bubble">${escapeHtml(msg.content || "")}</div></div>`;
+    }
+    const body = msg.content
+      ? (typeof marked !== "undefined"
+        ? sanitizeRenderedHtml(String(marked.parse(msg.content) || ""))
+        : `<p>${escapeHtml(msg.content)}</p>`)
+      : (msg.status === "running" ? "<p>…</p>" : "<p></p>");
+    return `<div class="bsb-studio-msg assistant" data-studio-msg="${escapeAttr(msg.id || "")}"><span class="bsb-studio-role">研读</span><div class="bsb-studio-bubble">${body}</div></div>`;
+  }
+
+  function renderStudioCanvas() {
+    const root = ensurePanel();
+    if (state.ui) state.ui.aiStage = "chat";
+    applyAiWorkbenchStageUi();
+    const host = root.querySelector('[data-role="ai-content"]');
+    const meta = root.querySelector('[data-role="ai-canvas-meta"]');
+    const ctx = studioTranscriptContext();
+    const route = currentRouteVideoRef();
+    const pack = state.studioLastContextMeta;
+    const bits = [ctx.source];
+    if (route?.bvid) bits.push(route.bvid);
+    if (pack?.compressed) bits.push(`字幕 ${Math.round(pack.original / 100) / 10}k→${Math.round(pack.kept / 100) / 10}k`);
+    if (state.studioMemoryTurns) bits.push(`记忆 ${state.studioMemoryTurns} 轮`);
+    if (meta) meta.textContent = bits.join(" · ");
+    if (!host) return;
+    if (!(state.studioMessages || []).length) {
+      host.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◎</div><strong>对着这一期提问</strong><span>像聊天一样追问字幕。超长字幕会按问题压缩，旧对话会折进记忆。输入 <code>/</code> 可压缩、看记忆或清空。</span></div>`;
+      return;
+    }
+    host.innerHTML = `<div class="bsb-studio-thread">${state.studioMessages.map(studioMessageHtml).join("")}</div>`;
+    const box = root.querySelector('[data-role="ai-md"]');
+    if (box) {
+      state.aiProgScroll = true;
+      box.scrollTop = box.scrollHeight;
+      requestAnimationFrame(() => { state.aiProgScroll = false; });
+    }
+  }
+
+  function refreshStudioStopUi() {
+    const root = document.getElementById(PANEL_ID);
+    if (!root) return;
+    const show = !!(state.aiBusy || state.studioBusy);
+    root.querySelectorAll('[data-act="ai-stop"]').forEach((b) => {
+      b.style.display = show ? "" : "none";
+    });
+    const stream = root.querySelector('[data-role="ai-stream"]');
+    if (stream) stream.classList.toggle("streaming", !!(state.studioBusy || (typeof activeAiRunBusy === "function" && activeAiRunBusy())));
+  }
+
+  function abortStudioRequest() {
+    const runtime = state.studioRuntime;
+    if (!runtime) return;
+    runtime.abort = true;
+    try { runtime.abortController?.abort(); } catch (_) { /* noop */ }
+    try { runtime.xhr?.abort?.(); } catch (_) { /* noop */ }
+  }
+
+  function studioClearChat() {
+    abortStudioRequest();
+    state.studioBusy = false;
+    state.studioRuntime = null;
+    state.studioMessages = [];
+    state.studioMemory = "";
+    state.studioMemoryUntilId = "";
+    state.studioMemoryTurns = 0;
+    state.studioLastContextMeta = null;
+    persistStudioChat();
+    renderStudioCanvas();
+    refreshStudioStopUi();
+    setStatus("已清空当前对话", "ok");
+  }
+
+  function studioCopyLast() {
+    const text = studioLastAssistantText();
+    if (!text) return setStatus("还没有可复制的回答", "err");
+    clipboardWrite(text);
+    setStatus("已复制上一条回答", "ok");
+  }
+
+  function studioExportChat() {
+    const msgs = (state.studioMessages || []).filter((m) => m.role !== "system");
+    if (!msgs.length) return setStatus("当前没有可导出的对话", "err");
+    const route = currentRouteVideoRef();
+    const memory = String(state.studioMemory || "").trim();
+    const text = [
+      memory ? `## 压缩记忆\n\n${memory}` : "",
+      ...msgs.map((m) => `## ${m.role === "user" ? "你" : "研读"}\n\n${m.content || ""}`),
+    ].filter(Boolean).join("\n\n");
+    downloadText(`${safeFilename(`${route?.bvid || "video"}_对话`)}.md`, text);
+    setStatus("已导出对话 Markdown", "ok");
+  }
+
+  function studioShowMemory() {
+    refreshStudioMemory();
+    const memory = String(state.studioMemory || "").trim();
+    if (!memory) {
+      setStatus("还没有压缩记忆。多聊几轮后旧对话会自动折进记忆。", "ok");
+      return;
+    }
+    state.studioMessages = [
+      ...(state.studioMessages || []),
+      {
+        id: `sys-${Date.now()}`,
+        role: "system",
+        content: `已压缩 ${state.studioMemoryTurns || 0} 轮旧对话：\n${memory}`,
+      },
+    ];
+    persistStudioChat();
+    renderStudioCanvas();
+  }
+
+  async function studioCompressNow() {
+    const folded = refreshStudioMemory();
+    persistStudioChat();
+    renderStudioCanvas();
+    if (!folded && !state.studioMemory) {
+      setStatus("对话还不够长，无需压缩记忆", "ok");
+      return;
+    }
+    const model = getStudioModelConfig();
+    const memory = String(state.studioMemory || "").trim();
+    if (!model || !memory || memory.length < 400) {
+      setStatus(`已抽取压缩记忆 ${state.studioMemoryTurns || 0} 轮 · ${memory.length} 字`, "ok");
+      return;
+    }
+    if (state.studioBusy) {
+      setStatus(`已抽取压缩记忆 ${state.studioMemoryTurns || 0} 轮。生成中时不另调模型精炼。`, "ok");
+      return;
+    }
+    const runtime = createAiRuntime("对话记忆压缩");
+    state.studioRuntime = runtime;
+    state.studioBusy = true;
+    refreshStudioStopUi();
+    setStatus("正在精炼压缩记忆…");
+    let latest = "";
+    try {
+      await new Promise((resolve, reject) => {
+        requestChatCompletion({
+          runtime,
+          baseUrl: model.baseUrl,
+          apiKey: model.apiKey,
+          model: model.model,
+          temperature: 0.2,
+          maxTokens: 800,
+          stream: false,
+          messages: [
+            {
+              role: "system",
+              content: "把旧对话记忆压成更短的要点清单。只保留问题、结论、步骤、边界和未决问题。简体中文。不要引言。每条一行，以 '- ' 开头，最多 12 条。",
+            },
+            { role: "user", content: memory },
+          ],
+          onStatus() {},
+          onDelta(_delta, full) { latest = String(full || ""); },
+          onDone(full) { latest = String(full || latest || ""); resolve(); },
+          onError(error) { reject(error instanceof Error ? error : new Error(String(error || "压缩失败"))); },
+        });
+      });
+      const next = compactStudioMemoryText(latest.trim());
+      if (next) state.studioMemory = next;
+      persistStudioChat();
+      renderStudioCanvas();
+      setStatus(`记忆已精炼 · ${state.studioMemory.length} 字`, "ok");
+    } catch (error) {
+      if (runtime.abort) setStatus("已停止记忆压缩");
+      else setStatus(`记忆精炼失败，仍保留抽取稿：${error?.message || error}`, "err");
+    } finally {
+      state.studioBusy = false;
+      state.studioRuntime = null;
+      refreshStudioStopUi();
+    }
+  }
+
+  function runStudioSlash(commandId) {
+    if (commandId === "clear") return studioClearChat();
+    if (commandId === "stop") {
+      abortStudioRequest();
+      setStatus("正在停止对话生成…");
+      return;
+    }
+    if (commandId === "copy") return studioCopyLast();
+    if (commandId === "export") return studioExportChat();
+    if (commandId === "compress") return studioCompressNow();
+    if (commandId === "memory") return studioShowMemory();
+    if (commandId === "raw") {
+      state.studioContextPref = "raw";
+      persistStudioChat();
+      renderStudioCanvas();
+      setStatus("对话上下文改为原始正文", "ok");
+      return;
+    }
+    if (commandId === "norm") {
+      state.studioContextPref = "processed";
+      persistStudioChat();
+      renderStudioCanvas();
+      setStatus("对话上下文改为规范化稿（没有则回退原文）", "ok");
+      return;
+    }
+    if (commandId === "help") {
+      state.studioMessages = [
+        ...(state.studioMessages || []),
+        {
+          id: `sys-${Date.now()}`,
+          role: "system",
+          content: STUDIO_SLASH_COMMANDS.map((c) => `/${c.aliases[0]}  ${c.hint}`).join("\n"),
+        },
+      ];
+      persistStudioChat();
+      renderStudioCanvas();
+    }
+  }
+
+  async function sendStudioChat(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text || state.studioBusy) return;
+    const slash = parseStudioSlashInput(text);
+    if (slash) {
+      runStudioSlash(slash.cmd.id);
+      return;
+    }
+    const model = getStudioModelConfig();
+    if (!model) {
+      setStatus("没有可用 LLM。请先在设置 → LLM 填写 Base URL / API Key / Model", "err");
+      return;
+    }
+    const ctx = studioTranscriptContext();
+    if (!ctx.text) {
+      setStatus("当前视频还没有正文，先抓取后再提问", "err");
+      return;
+    }
+    const route = currentRouteVideoRef();
+    const userMsg = { id: `u-${Date.now()}`, role: "user", content: text, status: "done" };
+    const botMsg = { id: `a-${Date.now()}`, role: "assistant", content: "", status: "running" };
+    state.studioMessages = [...(state.studioMessages || []), userMsg, botMsg];
+    persistStudioChat();
+    renderStudioCanvas();
+    refreshStudioMemory();
+    const packed = compressStudioTranscript(
+      ctx.text,
+      [text, ...(state.studioMessages || []).filter((m) => m.role === "user").slice(-3).map((m) => m.content)].join(" "),
+    );
+    state.studioLastContextMeta = packed;
+    const history = state.studioMessages
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .filter((m) => m.id !== botMsg.id && m.content)
+      .slice(-STUDIO_CHAT_KEEP_RECENT)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const memory = String(state.studioMemory || "").trim();
+    const system = [
+      "你在帮用户研读当前这条视频字幕。只根据提供的字幕与压缩记忆回答，不编造字幕没有的事实。",
+      "简体中文。术语、命令、代码可留原文。不确定就明说。",
+      "像对话一样直接答，先给结论，再补必要步骤或边界。不要复述整段字幕。",
+      "",
+      `<video>${route?.bvid || ""} P${route?.page || 1}</video>`,
+      `<context_source>${ctx.source}${packed.compressed ? " · compressed" : ""}</context_source>`,
+      memory ? `<conversation_memory>\n${memory}\n</conversation_memory>` : "",
+      "<article_body>",
+      packed.text,
+      "</article_body>",
+    ].filter(Boolean).join("\n");
+    const runtime = createAiRuntime(`对话 · ${model.name || model.model}`);
+    state.studioRuntime = runtime;
+    state.studioBusy = true;
+    refreshStudioStopUi();
+    let latest = "";
+    try {
+      await new Promise((resolve, reject) => {
+        requestChatCompletion({
+          runtime,
+          baseUrl: model.baseUrl,
+          apiKey: model.apiKey,
+          model: model.model,
+          temperature: model.temperature,
+          maxTokens: model.maxTokens,
+          stream: model.stream !== false,
+          messages: [{ role: "system", content: system }, ...history, { role: "user", content: text }],
+          onStatus() {},
+          onDelta(_delta, full) {
+            latest = String(full || "");
+            botMsg.content = latest;
+            const bubble = document.querySelector(`#${PANEL_ID} [data-studio-msg="${botMsg.id}"] .bsb-studio-bubble`);
+            if (bubble) bubble.textContent = latest;
+            else renderStudioCanvas();
+          },
+          onDone(full) { latest = String(full || latest || ""); resolve(); },
+          onError(error) { reject(error instanceof Error ? error : new Error(String(error || "对话失败"))); },
+        });
+      });
+      botMsg.content = latest.trim();
+      botMsg.status = "done";
+      setStatus("对话已回复", "ok");
+    } catch (error) {
+      const stopped = !!runtime.abort;
+      botMsg.content = latest.trim() || (stopped ? "已停止" : String(error?.message || error));
+      botMsg.status = stopped ? "stopped" : "error";
+      setStatus(stopped ? "对话已停止" : `对话失败：${error?.message || error}`, stopped ? "" : "err");
+    } finally {
+      state.studioBusy = false;
+      state.studioRuntime = null;
+      persistStudioChat();
+      renderStudioCanvas();
+      refreshStudioStopUi();
+    }
+  }
+
   function currentAiWorkbenchStage() {
-    return state.ui?.aiStage === "postprocess" ? "postprocess" : "preprocess";
+    const stage = state.ui?.aiStage;
+    if (stage === "postprocess" || stage === "chat") return stage;
+    return "preprocess";
   }
 
   function applyAiWorkbenchStageUi() {
@@ -13923,17 +14697,24 @@ ${prompt.userPromptTemplate}`
     });
     const preNav = root.querySelector('[data-role="ai-preprocess-nav"]');
     const postNav = root.querySelector('[data-role="ai-postprocess-nav"]');
+    const dock = root.querySelector('[data-role="studio-dock"]');
+    const wrap = root.querySelector(".bsb-ai-canvas-wrap");
     if (preNav) preNav.hidden = stage !== "preprocess";
     if (postNav) postNav.hidden = stage !== "postprocess";
+    if (dock) dock.hidden = stage !== "chat";
+    wrap?.classList.toggle("is-studio", stage === "chat");
     root.querySelectorAll("[data-preprocess-action]").forEach((el) => { el.hidden = stage !== "preprocess"; });
     root.querySelectorAll("[data-postprocess-action]").forEach((el) => { el.hidden = stage !== "postprocess"; });
+    root.querySelectorAll("[data-studio-action]").forEach((el) => { el.hidden = stage !== "chat"; });
+    root.querySelectorAll("[data-pipeline-action]").forEach((el) => { el.hidden = stage === "chat"; });
     const label = root.querySelector('[data-role="ai-canvas-stage-label"]');
-    if (label) label.textContent = stage === "preprocess" ? "预处理" : "后处理";
+    if (label) label.textContent = stage === "preprocess" ? "预处理" : stage === "chat" ? "对话" : "后处理";
     root.querySelectorAll("[data-ai-preprocess-view]").forEach((button) => {
       const active = button.dataset.aiPreprocessView === state.aiInputView;
       button.classList.toggle("active", active);
       button.setAttribute("aria-selected", active ? "true" : "false");
     });
+    refreshStudioStopUi();
   }
 
   function parseProcessedTimestampToken(token) {
@@ -14117,13 +14898,16 @@ ${prompt.userPromptTemplate}`
   }
 
   async function setAiWorkbenchStage(stage, opts = {}) {
-    const next = stage === "postprocess" ? "postprocess" : "preprocess";
+    const next = stage === "postprocess" ? "postprocess" : stage === "chat" ? "chat" : "preprocess";
     if (state.ui) state.ui.aiStage = next;
     applyAiWorkbenchStageUi();
     if (!opts.silent) saveUiGeom();
     if (opts.render === false) return;
     if (next === "preprocess") await renderPreprocessCanvas();
-    else await renderPostprocessCanvas();
+    else if (next === "chat") {
+      loadStudioChat();
+      renderStudioCanvas();
+    } else await renderPostprocessCanvas();
   }
 
   function renderAiResultTabs() {
@@ -14178,18 +14962,37 @@ ${prompt.userPromptTemplate}`
     return `<div class="bsb-flow-stepper ${disabled ? "disabled" : ""}"><button type="button" data-flow-step="-1" ${off} aria-label="减少">−</button><div class="bsb-flow-stepper-value"><input type="number" min="${min}" max="${max}" step="${step}" value="${escapeAttr(value)}" ${dataAttr} ${off}>${unit ? `<span class="bsb-flow-stepper-unit">${escapeHtml(unit)}</span>` : ""}</div><button type="button" data-flow-step="1" ${off} aria-label="增加">＋</button></div>`;
   }
 
+  function flowTaskModelsHtml(task, profiles) {
+    const list = Array.isArray(profiles) ? profiles : [];
+    const selectedIds = (task.modelIds || []).filter((id) => list.some((p) => p.id === id));
+    const ranked = selectedIds.map((id, i) => {
+      const profile = list.find((p) => p.id === id);
+      const name = profile?.name || profile?.model || id;
+      const off = profile && profile.enabled === false ? " · 停用" : "";
+      return `<div class="bsb-model-rank" draggable="true" data-flow-model-id="${escapeAttr(id)}" title="拖动调整运行顺序">
+        <span class="bsb-model-rank-handle" aria-hidden="true">⠿</span>
+        <span class="bsb-model-rank-n">${String(i + 1).padStart(2, "0")}</span>
+        <span class="bsb-model-rank-name">${escapeHtml(name)}${off}</span>
+        <button type="button" class="bsb-model-rank-remove" data-flow-task-model-remove="${escapeAttr(id)}" title="移出运行队列" aria-label="移出 ${escapeAttr(name)}">×</button>
+      </div>`;
+    }).join("");
+    const available = list.filter((p) => !selectedIds.includes(p.id)).map((p) => (
+      `<button type="button" class="bsb-model-add" data-flow-task-model-add="${escapeAttr(p.id)}" title="追加到队列末尾">＋ ${escapeHtml(p.name || p.model)}${p.enabled === false ? " · 停用" : ""}</button>`
+    )).join("");
+    return `<div class="bsb-model-order">
+      <div class="bsb-model-rank-list">${ranked || '<span class="bsb-ai-result-empty">还没有模型。从下方添加到运行队列，上到下即 1 → 2 → 3。</span>'}</div>
+      ${list.length ? `<div class="bsb-model-add-list">${available || '<span class="bsb-ai-result-empty">全部模型已在队列中</span>'}</div>` : '<span class="bsb-ai-result-empty">请先在设置 → LLM 新建模型</span>'}
+    </div>`;
+  }
+
   function flowTaskCardHtml(task, index, prompts, profiles) {
     const posts = prompts.filter((p) => p.stage === "postprocess");
     const prompt = posts.find((p) => p.id === task.promptId) || posts[0] || null;
     const promptOptions = posts.map((p) => `<option value="${escapeAttr(p.id)}"${p.id === task.promptId ? " selected" : ""}>${escapeHtml(p.name)}</option>`).join("");
-    const modelPicks = profiles.map((p) => {
-      const checked = (task.modelIds || []).includes(p.id);
-      return `<label class="bsb-model-pick" title="${escapeAttr(p.model || p.name)}"><input type="checkbox" data-flow-task-model="${escapeAttr(p.id)}" ${checked ? "checked" : ""}> ${escapeHtml(p.name || p.model)}${p.enabled ? "" : " · 停用"}</label>`;
-    }).join("");
     return `<article class="bsb-output-task-card" data-flow-task-id="${escapeAttr(task.id)}">
       <div class="bsb-output-task-head"><span class="bsb-output-task-index">${String(index + 1).padStart(2, "0")}</span><span class="bsb-output-task-name">${escapeHtml(prompt?.name || "未命名产物")}</span><button type="button" class="bsb-mini" data-flow-task-remove="${escapeAttr(task.id)}" title="移除这个产物">移除</button></div>
       <div class="bsb-flow-field"><span class="bsb-flow-label">产物 Prompt</span>${flowSelectHtml("data-flow-task-prompt", promptOptions || '<option value="">没有 POST Prompt</option>')}</div>
-      <div class="bsb-flow-field" style="margin-top:9px"><span class="bsb-flow-label">LLM · 可多选</span><div class="bsb-model-picks">${modelPicks || '<span class="bsb-ai-result-empty">请先在设置 → LLM 新建模型</span>'}</div></div>
+      <div class="bsb-flow-field" style="margin-top:9px"><span class="bsb-flow-label">LLM 运行顺序</span>${flowTaskModelsHtml(task, profiles)}</div>
     </article>`;
   }
 
@@ -14204,12 +15007,20 @@ ${prompt.userPromptTemplate}`
     const preOptions = pres.map((p) => `<option value="${escapeAttr(p.id)}"${p.id === state.activePrePromptId ? " selected" : ""}>${escapeHtml(p.name)}</option>`).join("");
     const readyProfiles = profiles.filter((p) => p.apiKey && p.baseUrl && p.model);
     const preModelOptions = readyProfiles.map((p) => `<option value="${escapeAttr(p.id)}"${p.id === state.preprocessModelId ? " selected" : ""}>${escapeHtml(p.name || p.model)}</option>`).join("");
-    host.innerHTML = `<div class="bsb-drawer-head"><div class="bsb-drawer-title"><strong>处理方案</strong><span>配置输入整理与最终要生成的产物。这里只定义流程，不展示结果。</span></div><button type="button" class="bsb-icon-btn" data-act="ai-drawer-close" aria-label="关闭">×</button></div>
+    const studioModel = getStudioModelConfig();
+    const studioModelOptions = readyProfiles.map((p) => `<option value="${escapeAttr(p.id)}"${studioModel?.id === p.id ? " selected" : ""}>${escapeHtml(p.name || p.model)}</option>`).join("");
+    const ctxPref = state.studioContextPref === "raw" || state.studioContextPref === "processed" ? state.studioContextPref : "auto";
+    const ctxOptions = [
+      `<option value="auto"${ctxPref === "auto" ? " selected" : ""}>自动（规范化稿优先）</option>`,
+      `<option value="processed"${ctxPref === "processed" ? " selected" : ""}>规范化稿</option>`,
+      `<option value="raw"${ctxPref === "raw" ? " selected" : ""}>原始正文</option>`,
+    ].join("");
+    host.innerHTML = `<div class="bsb-drawer-head"><div class="bsb-drawer-title"><strong>处理方案</strong><span>配置预处理、对话与后处理。这里只定义流程，不展示结果。</span></div><button type="button" class="bsb-icon-btn" data-act="ai-drawer-close" aria-label="关闭">×</button></div>
       <div class="bsb-drawer-body">
         <section class="bsb-flow-section">
-          <div class="bsb-flow-section-head"><div><strong>输入整理</strong><span>一次规范化，供所有产物复用</span></div><label class="bsb-flow-switch"><input type="checkbox" data-flow-preprocess-enabled ${state.preprocessEnabled ? "checked" : ""}><span class="bsb-flow-switch-track" aria-hidden="true"></span><span class="bsb-flow-switch-text">${state.preprocessEnabled ? "已开启" : "已关闭"}</span></label></div>
+          <div class="bsb-flow-section-head"><div><strong>预处理</strong><span>一次规范化，供对话与后处理复用</span></div><label class="bsb-flow-switch"><input type="checkbox" data-flow-preprocess-enabled ${state.preprocessEnabled ? "checked" : ""}><span class="bsb-flow-switch-track" aria-hidden="true"></span><span class="bsb-flow-switch-text">${state.preprocessEnabled ? "已开启" : "已关闭"}</span></label></div>
           <div class="bsb-flow-grid">
-            <div class="bsb-flow-field"><span class="bsb-flow-label">Prompt</span>${flowSelectHtml("data-flow-preprompt", preOptions || '<option value="">没有 PRE Prompt</option>', !state.preprocessEnabled)}</div>
+            <div class="bsb-flow-field"><span class="bsb-flow-label">Prompt</span>${flowSelectHtml("data-flow-preprompt", preOptions || '<option value="">没有预处理 Prompt</option>', !state.preprocessEnabled)}</div>
             <div class="bsb-flow-field"><span class="bsb-flow-label">LLM</span>${flowSelectHtml("data-flow-premodel", preModelOptions || '<option value="">没有可用 LLM</option>', !state.preprocessEnabled)}</div>
             <div class="bsb-flow-field"><span class="bsb-flow-label">全局并发</span>${flowStepperHtml("data-flow-preconcurrency", state.preprocessConcurrency, 1, 8, 1, "", !state.preprocessEnabled)}</div>
             <div class="bsb-flow-field"><span class="bsb-flow-label">目标块时长</span>${flowStepperHtml("data-flow-pretarget-minutes", state.preprocessTargetMinutes, 2, 30, 1, "分钟", !state.preprocessEnabled)}</div>
@@ -14222,13 +15033,21 @@ ${prompt.userPromptTemplate}`
               <div class="bsb-flow-field"><span class="bsb-flow-label">失败重试</span>${flowStepperHtml("data-flow-preretries", state.preprocessRetries, 0, 4, 1, "次", !state.preprocessEnabled)}</div>
             </div>
           </details>
-          <div class="bsb-preprocess-note">关闭后，各产物直接读取原始正文。长视频按真实时间戳优先切块；单块超过字符硬上限会提前截断。Overlap 只用于跨块上下文，最终按真实时间戳确定性去重。并发是全局 Worker 数，不会乘以视频数量。</div>
+          <div class="bsb-preprocess-note">关闭后，对话与后处理直接读取原始正文。长视频按真实时间戳优先切块；单块超过字符硬上限会提前截断。Overlap 只用于跨块上下文，最终按真实时间戳确定性去重。并发是全局 Worker 数，不会乘以视频数量。</div>
         </section>
         <section class="bsb-flow-section">
-          <div class="bsb-flow-section-head"><div><strong>输出产物</strong><span>${tasks.length} 个 · 每个产物独立选择 Prompt 与 LLM</span></div><button type="button" class="bsb-btn ghost" data-act="post-task-add">＋ 添加产物</button></div>
-          <div data-role="flow-task-list">${tasks.map((t, i) => flowTaskCardHtml(t, i, prompts, profiles)).join("") || '<div class="bsb-input-empty">还没有产物。</div>'}</div>
+          <div class="bsb-flow-section-head"><div><strong>对话</strong><span>对着当前字幕多轮提问，不走「运行」流水线</span></div></div>
+          <div class="bsb-flow-grid">
+            <div class="bsb-flow-field"><span class="bsb-flow-label">LLM</span>${flowSelectHtml("data-flow-studiomodel", studioModelOptions || '<option value="">没有可用 LLM</option>')}</div>
+            <div class="bsb-flow-field"><span class="bsb-flow-label">字幕上下文</span>${flowSelectHtml("data-flow-studiocontext", ctxOptions)}</div>
+          </div>
+          <div class="bsb-preprocess-note">在 AI 工作台的「对话」页提问。输入 / 可清空、压缩记忆、切换原文或规范化稿。超长字幕会按问题压缩，旧轮次会折进记忆。</div>
         </section>
-        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span class="bsb-ai-result-empty">Prompt 与 LLM 的具体内容仍在“设置”中维护。</span><button type="button" class="bsb-btn" data-act="ai-reprocess" ${state.preprocessEnabled ? "" : "disabled"}>重做输入整理</button></div>
+        <section class="bsb-flow-section">
+          <div class="bsb-flow-section-head"><div><strong>后处理</strong><span>${tasks.length} 个 · 每个产物独立选择 Prompt 与 LLM</span></div><button type="button" class="bsb-btn ghost" data-act="post-task-add">＋ 添加产物</button></div>
+          <div data-role="flow-task-list">${tasks.map((t, i) => flowTaskCardHtml(t, i, prompts, profiles)).join("") || '<div class="bsb-input-empty">还没有后处理产物。</div>'}</div>
+        </section>
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span class="bsb-ai-result-empty">Prompt 与 LLM 的具体内容仍在“设置”中维护。</span><button type="button" class="bsb-btn" data-act="ai-reprocess" ${state.preprocessEnabled ? "" : "disabled"}>重做预处理</button></div>
       </div>`;
   }
 
@@ -14495,12 +15314,8 @@ ${prompt.userPromptTemplate}`
     state.aiBusy = anyBusy;
     const root = ensurePanel();
     root.classList.toggle("ai-busy", anyBusy);
-    root.querySelectorAll('[data-act="ai-stop"]').forEach((b) => {
-      b.style.display = anyBusy ? "" : "none";
-    });
     refreshActionDisabledState();
-    const stream = root.querySelector('[data-role="ai-stream"]');
-    if (stream) stream.classList.toggle("streaming", activeAiRunBusy());
+    refreshStudioStopUi();
     renderAiResultTabs();
   }
 
@@ -17712,10 +18527,15 @@ body{padding:48px 20px 80px}
     renderAiResultTabs();
     renderAiInputDrawer();
     refreshAiChips();
+    abortStudioRequest();
+    state.studioBusy = false;
+    state.studioRuntime = null;
+    loadStudioChat(nextRouteKey);
     if (currentAiWorkbenchStage() === "preprocess") renderPreprocessCanvas().catch(() => {});
+    else if (currentAiWorkbenchStage() === "chat") renderStudioCanvas();
     const root = document.getElementById(PANEL_ID);
     const content = root?.querySelector('[data-role="ai-content"]');
-    if (content && currentAiWorkbenchStage() !== "preprocess") {
+    if (content && currentAiWorkbenchStage() === "postprocess") {
       content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>当前视频已切换</strong><span>${nextRouteKey ? escapeHtml(nextRouteKey) + " · " : ""}正在读取当前字幕，旧视频 AI 结果已解除绑定</span></div>`;
     }
   }
@@ -17940,6 +18760,7 @@ body{padding:48px 20px 80px}
 
     // 只有 BV+P 真正变化才清空 AI/字幕绑定；同一视频的无关 URL 参数变化不扰动阅读。
     if (videoChanged) {
+      persistStudioChat(lastRouteVideoKey);
       lastRouteVideoKey = nextVideoKey;
       state.autoCaptureAbortController?.abort();
       clearTimeout(state.autoAnalyzeTimer);
