@@ -1207,24 +1207,50 @@
     return article ? article[0].trim() : "";
   }
 
-  function paintAiStreamText(full) {
+  function zhfStreamBelongsHere(ownerKey) {
+    if (!ownerKey) return currentAiWorkbenchStage() === "postprocess";
+    return ownerKey === state.zhfDisplayKey;
+  }
+
+  function paintAiStreamText(full, ownerKey) {
+    if (currentAiWorkbenchStage() !== "postprocess") return;
+    if (ownerKey && !zhfStreamBelongsHere(ownerKey)) return;
     const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
-    if (currentAiWorkbenchStage() === "postprocess" && run) {
-      zhfShowPane(run.id);
-      const pane = zhfGetPane(run.id);
-      if (pane) zhfWriteStream(pane, full, !!run.busy);
-      return;
-    }
-    const host = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-content"]');
-    if (!host) return;
-    let pre = host.querySelector(".zhf-stream, .bsb-ai-stream-body");
-    if (!pre) {
-      host.replaceChildren();
-      pre = document.createElement("pre");
-      pre.className = "zhf-stream";
-      host.appendChild(pre);
-    }
-    pre.textContent = String(full || "…");
+    if (!run) return;
+    if (run.zhfOwnerKey && run.zhfOwnerKey !== state.zhfDisplayKey) return;
+    const pane = zhfGetPane(run.id);
+    if (pane) zhfWriteStream(pane, full, !!run.busy);
+  }
+
+  async function requestPreprocessChunk(runtime, cfg, prompt, vars, statusPrefix) {
+    const messages = buildAiMessagesForProfile(cfg, vars, prompt);
+    if (!messages.length) throw new Error("预处理 Prompt 为空");
+    let latest = "";
+    const mine = !runtime?.zhfSilent && (!runtime?.zhfOwnerKey || runtime.zhfOwnerKey === state.zhfDisplayKey);
+    return await new Promise((resolve, reject) => {
+      requestChatCompletion({
+        runtime,
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: cfg.model,
+        temperature: cfg.temperature,
+        maxTokens: cfg.maxTokens,
+        messages,
+        stream: cfg.stream !== false,
+        onStatus(msg) {
+          if (runtime.abort || state.aiAbort) return;
+          if (!mine) return;
+          if (state.preprocessRun) state.preprocessRun.statusText = `${statusPrefix} · ${msg}`;
+          renderAiResultTabs();
+          setStatus(`预处理 · ${statusPrefix} · ${msg}`);
+        },
+        onDelta(_delta, full) {
+          latest = String(full || "");
+        },
+        onDone(full) { resolve(String(full || latest || "").trim()); },
+        onError(err) { reject(err instanceof Error ? err : new Error(String(err || "预处理失败"))); },
+      });
+    });
   }
 
   function renderPostprocessCanvas() {
@@ -2094,6 +2120,8 @@
     for (let attempt = 0; attempt <= settings.retries; attempt++) {
       if (state.aiAbort) throw new Error("用户停止");
       const runtime = createAiRuntime(`PRE ${job.item.bvid} ${job.chunkIndex + 1}`);
+      runtime.zhfSilent = true;
+      runtime.zhfOwnerKey = job.itemKey || routeVideoKey(job.item.bvid, job.item.page || 1);
       const vars = {
         title: job.item.title || "",
         bvid: `${job.item.bvid || ""}${(job.item.page || 1) > 1 ? ` P${job.item.page}` : ""}`,
@@ -2151,6 +2179,7 @@
     const outputs = new Array(chunks.length);
     const jobs = chunks.map((chunk, chunkIndex) => ({
       item,
+      itemKey,
       raw,
       chunk,
       chunkIndex,
@@ -2198,6 +2227,7 @@
     run.statusText = `正在连接 · max_tokens=${cfg.maxTokens}`;
     run.startedAt = Date.now();
     run.sourceBvids = [...(commonMeta.sourceBvids || [])];
+    run.zhfOwnerKey = itemKey;
     const messages = buildAiMessagesForProfile(cfg, vars, promptProfile);
     if (!messages.length) {
       run.busy = false;
@@ -2223,9 +2253,6 @@
             run.raw = typeof sanitizeMermaidTimestampCitationsInMarkdown === "function"
               ? sanitizeMermaidTimestampCitationsInMarkdown(full)
               : String(full || "");
-            if (state.zhfDisplayKey === itemKey && run.id === state.aiActiveRunId && currentAiWorkbenchStage() === "postprocess") {
-              paintAiStreamText(run.raw);
-            }
           },
           onDone(full) {
             const text = String(full || run.raw || "");

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知环 (loop-zhihu-flow)
 // @namespace    https://github.com/xiaoqianran/loop-zhihu-flow
-// @version      6.9.23
+// @version      6.9.24
 // @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.9.3 Studio Shell / AI / Knowledge；采集改为知乎 DOM（回答·文章·想法·主页全收）。
 // @author       loop-zhihu-flow
 // @match        https://www.zhihu.com/*
@@ -21,7 +21,7 @@
 // @license      MIT
 // ==/UserScript==
 
-// SubBatch Monorepo runtime bootstrap (6.9.23)
+// SubBatch Monorepo runtime bootstrap (6.9.24)
 // Build mode: compat — includes maintained full-feature behavior body
 var SubBatch = (function(exports) {
   "use strict";
@@ -2447,7 +2447,7 @@ ${prompt.userPromptTemplate}`
   const host = createUserscriptHost();
   const runtime = createUserscriptRuntime(host);
   const SubBatchMonorepo = {
-    version: "6.9.23",
+    version: "6.9.24",
     runtime,
     host,
     /** Entire pure core namespace — preferred bridge target. */
@@ -19101,6 +19101,7 @@ body{padding:48px 20px 80px}
   // ═══════════════════════════════════════════════════════════════════════════
   // ═══════════════════════════════════════════════════════════════════════════
   // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
   // 知环 adapter — 整份保留 Bili SubBatch 6.8.1 产品体，只换采集与路由。
   // 内部仍用 item.bvid 当主键（值是 answer_ / article_ / pin_），字幕 cue 由段落充当。
   // 后声明覆盖同名 function（IIFE 内后写胜出）。
@@ -20309,24 +20310,50 @@ body{padding:48px 20px 80px}
     return article ? article[0].trim() : "";
   }
 
-  function paintAiStreamText(full) {
+  function zhfStreamBelongsHere(ownerKey) {
+    if (!ownerKey) return currentAiWorkbenchStage() === "postprocess";
+    return ownerKey === state.zhfDisplayKey;
+  }
+
+  function paintAiStreamText(full, ownerKey) {
+    if (currentAiWorkbenchStage() !== "postprocess") return;
+    if (ownerKey && !zhfStreamBelongsHere(ownerKey)) return;
     const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
-    if (currentAiWorkbenchStage() === "postprocess" && run) {
-      zhfShowPane(run.id);
-      const pane = zhfGetPane(run.id);
-      if (pane) zhfWriteStream(pane, full, !!run.busy);
-      return;
-    }
-    const host = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-content"]');
-    if (!host) return;
-    let pre = host.querySelector(".zhf-stream, .bsb-ai-stream-body");
-    if (!pre) {
-      host.replaceChildren();
-      pre = document.createElement("pre");
-      pre.className = "zhf-stream";
-      host.appendChild(pre);
-    }
-    pre.textContent = String(full || "…");
+    if (!run) return;
+    if (run.zhfOwnerKey && run.zhfOwnerKey !== state.zhfDisplayKey) return;
+    const pane = zhfGetPane(run.id);
+    if (pane) zhfWriteStream(pane, full, !!run.busy);
+  }
+
+  async function requestPreprocessChunk(runtime, cfg, prompt, vars, statusPrefix) {
+    const messages = buildAiMessagesForProfile(cfg, vars, prompt);
+    if (!messages.length) throw new Error("预处理 Prompt 为空");
+    let latest = "";
+    const mine = !runtime?.zhfSilent && (!runtime?.zhfOwnerKey || runtime.zhfOwnerKey === state.zhfDisplayKey);
+    return await new Promise((resolve, reject) => {
+      requestChatCompletion({
+        runtime,
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: cfg.model,
+        temperature: cfg.temperature,
+        maxTokens: cfg.maxTokens,
+        messages,
+        stream: cfg.stream !== false,
+        onStatus(msg) {
+          if (runtime.abort || state.aiAbort) return;
+          if (!mine) return;
+          if (state.preprocessRun) state.preprocessRun.statusText = `${statusPrefix} · ${msg}`;
+          renderAiResultTabs();
+          setStatus(`预处理 · ${statusPrefix} · ${msg}`);
+        },
+        onDelta(_delta, full) {
+          latest = String(full || "");
+        },
+        onDone(full) { resolve(String(full || latest || "").trim()); },
+        onError(err) { reject(err instanceof Error ? err : new Error(String(err || "预处理失败"))); },
+      });
+    });
   }
 
   function renderPostprocessCanvas() {
@@ -21196,6 +21223,8 @@ body{padding:48px 20px 80px}
     for (let attempt = 0; attempt <= settings.retries; attempt++) {
       if (state.aiAbort) throw new Error("用户停止");
       const runtime = createAiRuntime(`PRE ${job.item.bvid} ${job.chunkIndex + 1}`);
+      runtime.zhfSilent = true;
+      runtime.zhfOwnerKey = job.itemKey || routeVideoKey(job.item.bvid, job.item.page || 1);
       const vars = {
         title: job.item.title || "",
         bvid: `${job.item.bvid || ""}${(job.item.page || 1) > 1 ? ` P${job.item.page}` : ""}`,
@@ -21253,6 +21282,7 @@ body{padding:48px 20px 80px}
     const outputs = new Array(chunks.length);
     const jobs = chunks.map((chunk, chunkIndex) => ({
       item,
+      itemKey,
       raw,
       chunk,
       chunkIndex,
@@ -21300,6 +21330,7 @@ body{padding:48px 20px 80px}
     run.statusText = `正在连接 · max_tokens=${cfg.maxTokens}`;
     run.startedAt = Date.now();
     run.sourceBvids = [...(commonMeta.sourceBvids || [])];
+    run.zhfOwnerKey = itemKey;
     const messages = buildAiMessagesForProfile(cfg, vars, promptProfile);
     if (!messages.length) {
       run.busy = false;
@@ -21325,9 +21356,6 @@ body{padding:48px 20px 80px}
             run.raw = typeof sanitizeMermaidTimestampCitationsInMarkdown === "function"
               ? sanitizeMermaidTimestampCitationsInMarkdown(full)
               : String(full || "");
-            if (state.zhfDisplayKey === itemKey && run.id === state.aiActiveRunId && currentAiWorkbenchStage() === "postprocess") {
-              paintAiStreamText(run.raw);
-            }
           },
           onDone(full) {
             const text = String(full || run.raw || "");

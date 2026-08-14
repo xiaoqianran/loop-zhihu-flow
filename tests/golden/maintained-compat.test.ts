@@ -88,6 +88,8 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("bsb-knowledge-question-card::before{inset:9px 0 9px auto");
     expect(maintainedSource).toContain("bsb-studio-answer");
     expect(maintainedSource).toContain("renderKnowledgeAnswerCards(source)");
+    expect(maintainedSource).toContain("runtime.zhfSilent = true");
+    expect(maintainedSource).toContain("function zhfStreamBelongsHere(");
     expect(maintainedSource).toContain("function zhfPersistSession(");
     expect(maintainedSource).toContain("预处理 · ");
     expect(maintainedSource).toContain("function currentInputPreviewText(");
