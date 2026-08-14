@@ -444,7 +444,11 @@
   function currentInputPreviewText(kind) {
     const input = state.aiSessionInput;
     if (kind === "processed") {
-      return String(input?.vars?.processedSubtitle || state.preprocessRun?.text || "");
+      const live = String(input?.vars?.processedSubtitle || state.preprocessRun?.text || "");
+      if (live) return live;
+      const sid = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
+      const snap = sid && state.zhfSessions instanceof Map ? state.zhfSessions.get(routeVideoKey(sid, 1)) : null;
+      return String(snap?.preprocessRun?.text || snap?.aiSessionInput?.vars?.processedSubtitle || "");
     }
     if (input?.vars?.rawSubtitle) return String(input.vars.rawSubtitle);
     const id = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
@@ -1136,6 +1140,7 @@
     applyAiWorkbenchStageUi();
     if (!opts.silent) saveUiGeom();
     if (opts.render === false) return;
+    zhfHydrateDisplayedSession();
     zhfSyncShell();
     if (next === "preprocess") {
       await renderPreprocessCanvas();
@@ -1704,6 +1709,26 @@
     location.href = `https://www.zhihu.com/people/${job.userId}/${job.sections[job.index]}`;
   }
 
+  function zhfAdoptDisplayIfEmpty(id) {
+    const clean = extractBvid(id) || zhfStripPage(id);
+    if (!clean) return false;
+    if (state.zhfDisplayKey) return false;
+    state.zhfDisplayKey = routeVideoKey(clean, 1);
+    zhfPinItemId(clean);
+    return true;
+  }
+
+  function zhfHydrateDisplayedSession() {
+    const key = state.zhfDisplayKey
+      || (state.transcriptItem?.bvid ? routeVideoKey(state.transcriptItem.bvid, state.transcriptItem.page || 1) : "");
+    if (!key) return;
+    if (!state.zhfDisplayKey) state.zhfDisplayKey = key;
+    const snap = state.zhfSessions.get(key);
+    if (!snap) return;
+    const liveEmpty = !state.aiRunOrder?.length && !state.preprocessRun?.text && !state.aiSessionInput?.vars?.processedSubtitle;
+    if (liveEmpty) zhfApplySession(snap);
+  }
+
   function zhfCatalogInit() {
     if (!Array.isArray(state.zhfCatalog)) state.zhfCatalog = [];
     if (!Array.isArray(state.zhfQueue)) state.zhfQueue = [];
@@ -1783,16 +1808,19 @@
     if (meta && typeof currentAiWorkbenchStage === "function" && currentAiWorkbenchStage() === "preprocess") {
       meta.textContent = pre.statusText || "AI 处理正文";
     }
-    if (
-      typeof currentAiWorkbenchStage === "function"
-      && currentAiWorkbenchStage() === "preprocess"
-      && state.aiInputView === "processed"
-      && pre.busy
-    ) {
-      const content = root.querySelector('[data-role="ai-content"]');
-      if (content) {
-        content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span>${zhfEscape(pre.statusText || "处理中")}</span></div>`;
+    if (typeof currentAiWorkbenchStage !== "function") return;
+    if (currentAiWorkbenchStage() === "preprocess" && state.aiInputView === "processed") {
+      if (pre.busy) {
+        const content = root.querySelector('[data-role="ai-content"]');
+        if (content) {
+          content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span>${zhfEscape(pre.statusText || "处理中")}</span></div>`;
+        }
+      } else if ((pre.text || pre.raw) && typeof renderPreprocessCanvas === "function") {
+        void renderPreprocessCanvas();
       }
+    }
+    if (currentAiWorkbenchStage() === "postprocess" && pre.stage === "done" && typeof renderPostprocessCanvas === "function") {
+      renderPostprocessCanvas();
     }
   }
 
@@ -2035,6 +2063,7 @@
   async function zhfRunIsolatedPipeline(item) {
     if (!item) throw new Error("没有篇目");
     const itemKey = routeVideoKey(item.bvid, item.page || 1);
+    zhfAdoptDisplayIfEmpty(item.bvid);
     const mute = state.zhfDisplayKey !== itemKey;
     if (mute) {
       state.zhfMuteDepth = (Number(state.zhfMuteDepth) || 0) + 1;
@@ -2485,7 +2514,10 @@
       existing.title = packed.title || existing.title;
     }
     const firstPreview = !state.transcriptItem && packed.bvid;
-    if (firstPreview) rememberTranscriptItem(packed);
+    if (firstPreview) {
+      rememberTranscriptItem(packed, { pin: true });
+      zhfAdoptDisplayIfEmpty(packed.bvid);
+    }
     zhfDiscoverRecord({
       id: packed.bvid,
       title: packed.title,
@@ -2586,6 +2618,7 @@
 
   async function zhfRunQueueJob(id) {
     zhfCatalogInit();
+    zhfAdoptDisplayIfEmpty(id);
     const entry = state.zhfCatalog.find((e) => e.id === id);
     if (entry) entry.status = "running";
     zhfRenderRail();
@@ -2614,6 +2647,22 @@
       const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(runId) : null;
       return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
     });
+  }
+
+  function zhfEnqueueSeenPosts() {
+    if (!state.autoAnalyzeEnabled) return;
+    if (typeof enabledAiProfiles === "function" && !enabledAiProfiles({ requireReady: true }).length) return;
+    zhfCatalogInit();
+    for (const entry of state.zhfCatalog || []) {
+      if (entry.status !== "seen") continue;
+      if (zhfSessionsHasResult(entry.id)) {
+        entry.status = "done";
+        continue;
+      }
+      entry.status = "queued";
+      if (!state.zhfQueue.includes(entry.id)) state.zhfQueue.push(entry.id);
+    }
+    zhfKickQueue();
   }
 
   function zhfKickQueue() {
@@ -2919,5 +2968,6 @@
     new MutationObserver(zhfScanButtons).observe(document.documentElement, { childList: true, subtree: true });
     zhfBindPostprocessWheel();
     zhfWatchDiscover();
+    setTimeout(() => { zhfEnqueueSeenPosts(); }, 400);
     setTimeout(() => { void zhfResumePeopleCrawl(); }, 900);
   }

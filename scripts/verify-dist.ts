@@ -9,7 +9,7 @@ const projectRoot = process.cwd();
 const outputPath = resolve(projectRoot, DIST_USERSCRIPT_RELATIVE);
 
 const requiredMetadata = [
-  "// @version      6.9.18",
+  "// @version      6.9.19",
   "// @run-at       document-idle",
   "// @match        https://www.zhihu.com/*",
   "// @match        https://zhuanlan.zhihu.com/*",

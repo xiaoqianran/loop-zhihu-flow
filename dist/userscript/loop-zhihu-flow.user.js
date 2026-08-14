@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知环 (loop-zhihu-flow)
 // @namespace    https://github.com/xiaoqianran/loop-zhihu-flow
-// @version      6.9.18
+// @version      6.9.19
 // @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.9.3 Studio Shell / AI / Knowledge；采集改为知乎 DOM（回答·文章·想法·主页全收）。
 // @author       loop-zhihu-flow
 // @match        https://www.zhihu.com/*
@@ -21,7 +21,7 @@
 // @license      MIT
 // ==/UserScript==
 
-// SubBatch Monorepo runtime bootstrap (6.9.18)
+// SubBatch Monorepo runtime bootstrap (6.9.19)
 // Build mode: compat — includes maintained full-feature behavior body
 var SubBatch = (function(exports) {
   "use strict";
@@ -2447,7 +2447,7 @@ ${prompt.userPromptTemplate}`
   const host = createUserscriptHost();
   const runtime = createUserscriptRuntime(host);
   const SubBatchMonorepo = {
-    version: "6.9.18",
+    version: "6.9.19",
     runtime,
     host,
     /** Entire pure core namespace — preferred bridge target. */
@@ -19096,6 +19096,7 @@ body{padding:48px 20px 80px}
   // ═══════════════════════════════════════════════════════════════════════════
   // ═══════════════════════════════════════════════════════════════════════════
   // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
   // 知环 adapter — 整份保留 Bili SubBatch 6.8.1 产品体，只换采集与路由。
   // 内部仍用 item.bvid 当主键（值是 answer_ / article_ / pin_），字幕 cue 由段落充当。
   // 后声明覆盖同名 function（IIFE 内后写胜出）。
@@ -19541,7 +19542,11 @@ body{padding:48px 20px 80px}
   function currentInputPreviewText(kind) {
     const input = state.aiSessionInput;
     if (kind === "processed") {
-      return String(input?.vars?.processedSubtitle || state.preprocessRun?.text || "");
+      const live = String(input?.vars?.processedSubtitle || state.preprocessRun?.text || "");
+      if (live) return live;
+      const sid = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
+      const snap = sid && state.zhfSessions instanceof Map ? state.zhfSessions.get(routeVideoKey(sid, 1)) : null;
+      return String(snap?.preprocessRun?.text || snap?.aiSessionInput?.vars?.processedSubtitle || "");
     }
     if (input?.vars?.rawSubtitle) return String(input.vars.rawSubtitle);
     const id = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
@@ -20233,6 +20238,7 @@ body{padding:48px 20px 80px}
     applyAiWorkbenchStageUi();
     if (!opts.silent) saveUiGeom();
     if (opts.render === false) return;
+    zhfHydrateDisplayedSession();
     zhfSyncShell();
     if (next === "preprocess") {
       await renderPreprocessCanvas();
@@ -20801,6 +20807,26 @@ body{padding:48px 20px 80px}
     location.href = `https://www.zhihu.com/people/${job.userId}/${job.sections[job.index]}`;
   }
 
+  function zhfAdoptDisplayIfEmpty(id) {
+    const clean = extractBvid(id) || zhfStripPage(id);
+    if (!clean) return false;
+    if (state.zhfDisplayKey) return false;
+    state.zhfDisplayKey = routeVideoKey(clean, 1);
+    zhfPinItemId(clean);
+    return true;
+  }
+
+  function zhfHydrateDisplayedSession() {
+    const key = state.zhfDisplayKey
+      || (state.transcriptItem?.bvid ? routeVideoKey(state.transcriptItem.bvid, state.transcriptItem.page || 1) : "");
+    if (!key) return;
+    if (!state.zhfDisplayKey) state.zhfDisplayKey = key;
+    const snap = state.zhfSessions.get(key);
+    if (!snap) return;
+    const liveEmpty = !state.aiRunOrder?.length && !state.preprocessRun?.text && !state.aiSessionInput?.vars?.processedSubtitle;
+    if (liveEmpty) zhfApplySession(snap);
+  }
+
   function zhfCatalogInit() {
     if (!Array.isArray(state.zhfCatalog)) state.zhfCatalog = [];
     if (!Array.isArray(state.zhfQueue)) state.zhfQueue = [];
@@ -20880,16 +20906,19 @@ body{padding:48px 20px 80px}
     if (meta && typeof currentAiWorkbenchStage === "function" && currentAiWorkbenchStage() === "preprocess") {
       meta.textContent = pre.statusText || "AI 处理正文";
     }
-    if (
-      typeof currentAiWorkbenchStage === "function"
-      && currentAiWorkbenchStage() === "preprocess"
-      && state.aiInputView === "processed"
-      && pre.busy
-    ) {
-      const content = root.querySelector('[data-role="ai-content"]');
-      if (content) {
-        content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span>${zhfEscape(pre.statusText || "处理中")}</span></div>`;
+    if (typeof currentAiWorkbenchStage !== "function") return;
+    if (currentAiWorkbenchStage() === "preprocess" && state.aiInputView === "processed") {
+      if (pre.busy) {
+        const content = root.querySelector('[data-role="ai-content"]');
+        if (content) {
+          content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span>${zhfEscape(pre.statusText || "处理中")}</span></div>`;
+        }
+      } else if ((pre.text || pre.raw) && typeof renderPreprocessCanvas === "function") {
+        void renderPreprocessCanvas();
       }
+    }
+    if (currentAiWorkbenchStage() === "postprocess" && pre.stage === "done" && typeof renderPostprocessCanvas === "function") {
+      renderPostprocessCanvas();
     }
   }
 
@@ -21132,6 +21161,7 @@ body{padding:48px 20px 80px}
   async function zhfRunIsolatedPipeline(item) {
     if (!item) throw new Error("没有篇目");
     const itemKey = routeVideoKey(item.bvid, item.page || 1);
+    zhfAdoptDisplayIfEmpty(item.bvid);
     const mute = state.zhfDisplayKey !== itemKey;
     if (mute) {
       state.zhfMuteDepth = (Number(state.zhfMuteDepth) || 0) + 1;
@@ -21582,7 +21612,10 @@ body{padding:48px 20px 80px}
       existing.title = packed.title || existing.title;
     }
     const firstPreview = !state.transcriptItem && packed.bvid;
-    if (firstPreview) rememberTranscriptItem(packed);
+    if (firstPreview) {
+      rememberTranscriptItem(packed, { pin: true });
+      zhfAdoptDisplayIfEmpty(packed.bvid);
+    }
     zhfDiscoverRecord({
       id: packed.bvid,
       title: packed.title,
@@ -21683,6 +21716,7 @@ body{padding:48px 20px 80px}
 
   async function zhfRunQueueJob(id) {
     zhfCatalogInit();
+    zhfAdoptDisplayIfEmpty(id);
     const entry = state.zhfCatalog.find((e) => e.id === id);
     if (entry) entry.status = "running";
     zhfRenderRail();
@@ -21711,6 +21745,22 @@ body{padding:48px 20px 80px}
       const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(runId) : null;
       return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
     });
+  }
+
+  function zhfEnqueueSeenPosts() {
+    if (!state.autoAnalyzeEnabled) return;
+    if (typeof enabledAiProfiles === "function" && !enabledAiProfiles({ requireReady: true }).length) return;
+    zhfCatalogInit();
+    for (const entry of state.zhfCatalog || []) {
+      if (entry.status !== "seen") continue;
+      if (zhfSessionsHasResult(entry.id)) {
+        entry.status = "done";
+        continue;
+      }
+      entry.status = "queued";
+      if (!state.zhfQueue.includes(entry.id)) state.zhfQueue.push(entry.id);
+    }
+    zhfKickQueue();
   }
 
   function zhfKickQueue() {
@@ -22016,6 +22066,7 @@ body{padding:48px 20px 80px}
     new MutationObserver(zhfScanButtons).observe(document.documentElement, { childList: true, subtree: true });
     zhfBindPostprocessWheel();
     zhfWatchDiscover();
+    setTimeout(() => { zhfEnqueueSeenPosts(); }, 400);
     setTimeout(() => { void zhfResumePeopleCrawl(); }, 900);
   }
 

@@ -78,6 +78,9 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("空位接下帖");
     expect(maintainedSource).toContain("Mermaid 与 HTML 同时生成");
     expect(maintainedSource).toContain("function zhfSetJobProgress(");
+    expect(maintainedSource).toContain("function zhfAdoptDisplayIfEmpty(");
+    expect(maintainedSource).toContain("function zhfHydrateDisplayedSession(");
+    expect(maintainedSource).toContain("function zhfEnqueueSeenPosts(");
     expect(maintainedSource).toContain("预处理 · ");
     expect(maintainedSource).toContain("function currentInputPreviewText(");
     expect(maintainedSource).not.toContain("renderPreprocessCanvas = hush(renderPreprocessCanvas)");
