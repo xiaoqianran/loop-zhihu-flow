@@ -10,9 +10,7 @@
 
 1. `pnpm install`
 2. `pnpm build:userscript`
-3. Tampermonkey 导入 `userscript/loop-zhihu-flow.user.js`（与 `dist/userscript/subbatch.user.js` 相同）
-
-或直接装已经构建好的 `userscript/loop-zhihu-flow.user.js`。
+3. Tampermonkey 导入 `dist/userscript/loop-zhihu-flow.user.js`
 
 ## 开发命令
 
@@ -23,14 +21,12 @@ pnpm lint
 pnpm test
 pnpm build:userscript          # 正式完整功能版（bootstrap + 维护版 6.9.3 知乎主体）
 pnpm build:pure-userscript     # 实验 API bundle（无产品 UI）
-node scripts/port-bilibili-to-zhihu.mjs   # 从 loop-bilibili.js 再生成 loop-zhihu.js
+node scripts/port-bilibili-to-zhihu.mjs   # 从 loop-bilibili.js 再生成 dist 油猴脚本
 ```
 
 | 产物 | 路径 |
 | --- | --- |
-| 安装用 userscript | `userscript/loop-zhihu-flow.user.js` |
-| 正式构建 | `dist/userscript/subbatch.user.js` |
-| 兼容别名 | `dist/userscript/subbatch.compat.user.js` |
+| 正式油猴脚本 | `dist/userscript/loop-zhihu-flow.user.js` |
 | 实验 pure | `dist/userscript/subbatch.pure.user.js` |
 
 ## 和 B 站仓库的对应
@@ -38,7 +34,7 @@ node scripts/port-bilibili-to-zhihu.mjs   # 从 loop-bilibili.js 再生成 loop-
 | loop-bilibili-flow | loop-zhihu-flow |
 | --- | --- |
 | `packages/bilibili` | `packages/zhihu` |
-| `loop-bilibili.js` | `loop-zhihu.js`（6.9.3 主体 + 知乎 adapter） |
+| `loop-bilibili.js` | `dist/userscript/loop-zhihu-flow.user.js`（6.9.3 主体 + 知乎 adapter） |
 | `legacy/Bili-SubBatch-v6.0.2.user.js` | 同源 Golden Reference，证明从哪份基线迁过来 |
 | 打开视频自动抓字幕 | 打开回答/专栏自动抠正文 |
 

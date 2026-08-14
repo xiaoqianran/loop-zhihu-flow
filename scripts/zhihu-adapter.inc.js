@@ -7,6 +7,131 @@
   const ZHF_BTN = "zhf-item-btn";
   const ZHF_CRAWL_KEY = "zhihuan.crawl";
 
+  function zhfStorageKeys(key) {
+    const k = String(key || "");
+    if (!k) return [];
+    const keys = [k];
+    if (k.startsWith("zhihuan-")) keys.push(`bili-subbatch-${k.slice(8)}`);
+    if (k.startsWith("bili-subbatch-")) keys.push(`zhihuan-${k.slice(14)}`);
+    return [...new Set(keys)];
+  }
+
+  function storageGet(key, fallback) {
+    for (const k of zhfStorageKeys(key)) {
+      try {
+        if (typeof GM_getValue === "function") {
+          const gm = GM_getValue(k, null);
+          if (gm != null && gm !== "") return gm;
+        }
+      } catch { /* try local */ }
+      try {
+        const local = localStorage.getItem(k);
+        if (local != null && local !== "") return local;
+      } catch { /* next key */ }
+    }
+    return fallback;
+  }
+
+  function storageSet(key, value) {
+    const text = value == null ? "" : String(value);
+    for (const k of zhfStorageKeys(key)) {
+      try {
+        if (typeof GM_setValue === "function") GM_setValue(k, text);
+      } catch { /* keep local copy */ }
+      try {
+        localStorage.setItem(k, text);
+      } catch { /* quota / private mode */ }
+    }
+  }
+
+  function zhfStripPage(key) {
+    return String(key || "").replace(/:P\d+$/i, "");
+  }
+
+  function zhfPinItemId(id) {
+    const clean = extractBvid(id) || zhfStripPage(id);
+    if (clean) state.zhfPinnedItemId = clean;
+    return String(state.zhfPinnedItemId || "");
+  }
+
+  function zhfGenerationLive() {
+    return !!(
+      state.aiBusy
+      || state.studioBusy
+      || state.preprocessRun?.busy
+      || (typeof anyAiRunBusy === "function" && anyAiRunBusy())
+    );
+  }
+
+  function zhfSessionBoundId() {
+    if (zhfGenerationLive()) {
+      const fromInput = String(state.aiSessionInput?.vars?.bvid || "").split(",")[0].trim();
+      if (fromInput) return extractBvid(fromInput) || fromInput;
+      if (state.autoAnalyzeKey) return zhfStripPage(state.autoAnalyzeKey);
+    }
+    if (state.autoAnalyzePendingKey) return zhfStripPage(state.autoAnalyzePendingKey);
+    return "";
+  }
+
+  function zhfFocusedCardId() {
+    const expanded = document.querySelector(
+      ".AnswerItem .RichContent:not(.is-collapsed), .AnswerItem.is-expanded, .ArticleItem .RichContent:not(.is-collapsed)",
+    );
+    const card = expanded?.closest?.(".AnswerItem, .ArticleItem, .PinItem, .ContentItem")
+      || document.querySelector(".AnswerItem, .ArticleItem, .PinItem");
+    if (!card) return "";
+    const packed = zhfPackCard(card);
+    return packed.bvid || "";
+  }
+
+  function zhfShouldAbortForHref(prevHref, nextHref, lastKey) {
+    const nextId = extractBvid(nextHref);
+    if (!nextId) return false;
+    const prevId = extractBvid(prevHref);
+    const prevKey = prevId ? routeVideoKey(prevId, 1) : String(lastKey || "");
+    return routeVideoKey(nextId, 1) !== prevKey;
+  }
+
+  function zhfPostprocessKind(run, text) {
+    if (state.aiViewingPreprocess) return "markdown";
+    if (typeof currentAiWorkbenchStage === "function" && currentAiWorkbenchStage() !== "postprocess") {
+      return "markdown";
+    }
+    const id = String(run?.promptId || "");
+    const name = String(run?.promptName || "");
+    if (id === DEFAULT_HTML_FOLIO_PROMPT_ID || /html-reading-folio/i.test(id)) return "folio";
+    if (id === DEFAULT_PROMPT_ID || /mermaid-learning-map/i.test(id)) return "mermaid";
+    if (/html|阅读页|folio/i.test(name) && !/mermaid/i.test(name)) return "folio";
+    if (/mermaid|图谱/i.test(name)) return "mermaid";
+    const raw = String(text || "");
+    if (/```mermaid\s*\n/i.test(raw) && !/```html\s*\n/i.test(raw)) return "markdown";
+    if (/<article\b[^>]*class=(["'])[^"']*\bbsb-folio\b/i.test(raw) || /```html\s*\n[\s\S]*bsb-folio/i.test(raw)) {
+      return "folio";
+    }
+    return "markdown";
+  }
+
+  function zhfPaintToken() {
+    return [
+      typeof currentAiWorkbenchStage === "function" ? currentAiWorkbenchStage() : "",
+      state.aiViewingPreprocess ? "pre" : "post",
+      state.aiActiveRunId || "",
+    ].join("|");
+  }
+
+  function resetAiCanvasRender() {
+    // 后处理分栏自己管生命周期。切标签绝不能 bump 全局 renderEpoch，
+    // 否则另一路 mermaid 队列会整表作废，然后卡在 ensureMermaid 上。
+    if (state.aiPaintTimer) {
+      clearTimeout(state.aiPaintTimer);
+      state.aiPaintTimer = 0;
+    }
+    if (state.aiPaintRaf) {
+      cancelAnimationFrame(state.aiPaintRaf);
+      state.aiPaintRaf = 0;
+    }
+  }
+
   function extractBvid(text) {
     if (!text) return "";
     const value = String(text).trim();
@@ -286,19 +411,12 @@
   }
 
   function zhfResolveItemId() {
+    if (state.zhfDisplayKey) return zhfStripPage(state.zhfDisplayKey);
     const fromUrl = extractBvid(location.href);
     if (fromUrl) return fromUrl;
-    const ctx = detectContext(location.href);
-    if (ctx?.bvid) return String(ctx.bvid);
-    const expanded = document.querySelector(
-      ".AnswerItem .RichContent:not(.is-collapsed), .AnswerItem.is-expanded, .ArticleItem .RichContent:not(.is-collapsed)",
-    );
-    const card = expanded?.closest?.(".AnswerItem, .ArticleItem, .PinItem, .ContentItem")
-      || document.querySelector(".AnswerItem, .ArticleItem, .PinItem");
-    if (card) {
-      const packed = zhfPackCard(card);
-      if (packed.bvid) return packed.bvid;
-    }
+    const bound = zhfSessionBoundId();
+    if (bound) return bound;
+    if (state.zhfPinnedItemId) return String(state.zhfPinnedItemId);
     if (state.transcriptItem?.bvid) return String(state.transcriptItem.bvid);
     const selected = (state.items || []).find((it) => it.selected && it.bvid && it.subStatus === "ok");
     if (selected?.bvid) return String(selected.bvid);
@@ -314,7 +432,37 @@
   }
 
   function currentRouteVideoKey() {
+    if (state.autoCaptureKey && !state.autoCaptureAbortController?.signal?.aborted) {
+      const urlId = extractBvid(location.href);
+      if (!urlId || routeVideoKey(urlId, 1) === state.autoCaptureKey) {
+        return state.autoCaptureKey;
+      }
+    }
     return currentRouteVideoRef()?.key || "";
+  }
+
+  function currentInputPreviewText(kind) {
+    const input = state.aiSessionInput;
+    if (kind === "processed") {
+      return String(input?.vars?.processedSubtitle || state.preprocessRun?.text || "");
+    }
+    if (input?.vars?.rawSubtitle) return String(input.vars.rawSubtitle);
+    const id = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
+    const byId = id
+      ? ((state.items || []).find((it) => it.bvid === id)
+        || (state.transcriptItem?.bvid === id ? state.transcriptItem : null))
+      : null;
+    const current = byId
+      || state.transcriptItem
+      || (state.items || []).find((it) => it.subStatus === "ok" && it.data?.length)
+      || null;
+    if (current?.data?.length) {
+      return typeof buildSubtitlePayload === "function"
+        ? buildSubtitlePayload([current])
+        : String(current.data.map((cue) => cue.content || "").join("\n"));
+    }
+    const ready = (typeof selectedItems === "function" ? selectedItems() : []).filter((it) => it.subStatus === "ok" && it.data?.length);
+    return ready.length && typeof buildSubtitlePayload === "function" ? buildSubtitlePayload(ready) : "";
   }
 
   function zhfSessionRouteKey() {
@@ -376,36 +524,608 @@
 
   function onMaybeNavigate() {
     const href = location.href;
-    const nextRef = currentRouteVideoRef();
-    let nextVideoKey = nextRef?.key || "";
     const hrefChanged = href !== lastHref;
-    if (!nextVideoKey && lastRouteVideoKey) nextVideoKey = lastRouteVideoKey;
-    const videoChanged = !!nextVideoKey && nextVideoKey !== lastRouteVideoKey;
-    if (!hrefChanged && !videoChanged) return;
+    const explicitAbort = zhfShouldAbortForHref(lastHref, href, lastRouteVideoKey);
+    if (!hrefChanged && !explicitAbort) return;
     lastHref = href;
-    if (videoChanged) {
-      persistStudioChat(lastRouteVideoKey || zhfSessionRouteKey());
-      lastRouteVideoKey = nextVideoKey;
-      state.autoCaptureAbortController?.abort();
-      clearTimeout(state.autoAnalyzeTimer);
-      state.autoAnalyzePendingKey = "";
-      state.autoAnalyzeKey = "";
-      abortAiForAutoNavigation(nextVideoKey);
-      state.transcriptVideoAbort?.abort();
-      state.transcriptSwitchAbort?.abort();
-      state.transcriptActiveCueIndex = -1;
-      state.transcriptQuery = "";
-      state.transcriptFilteredIndexes = null;
-      state.transcriptItemKey = nextVideoKey;
-      state.transcriptItem = (state.items || []).find((it) => routeVideoKey(it.bvid, it.page || 1) === nextVideoKey) || null;
-      const transcriptSearch = document.getElementById(PANEL_ID)?.querySelector('[data-role="transcript-search"]');
-      if (transcriptSearch) transcriptSearch.value = "";
+    if (!explicitAbort) {
+      // URL 丢掉 /answer/id、query/hash 抖动、或展开另一张卡片：不打断进行中的传入/生成。
+      const keepId = extractBvid(href) || zhfResolveItemId();
+      if (keepId) {
+        lastRouteVideoKey = routeVideoKey(keepId, 1);
+        zhfPinItemId(keepId);
+      }
       refreshContextUI();
-      renderTranscriptPanel();
-      if (nextVideoKey) scheduleAutoCapture("route-change");
       return;
     }
+    const nextId = extractBvid(href);
+    const nextVideoKey = nextId ? routeVideoKey(nextId, 1) : "";
+    persistStudioChat(lastRouteVideoKey || zhfSessionRouteKey());
+    lastRouteVideoKey = nextVideoKey;
+    zhfPinItemId(nextId);
+    if (nextId) zhfRequestDisplay(nextId, { fromUrl: true });
     refreshContextUI();
+  }
+
+  function zhfSameItemKey(left, right) {
+    return routeVideoKey(zhfStripPage(left) || left, 1) === routeVideoKey(zhfStripPage(right) || right, 1);
+  }
+
+  function scheduleAutoAnalyze(item, captureKey) {
+    const id = item?.bvid || zhfStripPage(captureKey);
+    if (!id) return;
+    zhfDiscoverRecord({
+      id,
+      title: item?.title || "",
+      author: item?.author || "",
+      url: item?.url || "",
+      kind: item?.part || item?.zhfType || "answer",
+    }, { enqueue: !!state.autoAnalyzeEnabled });
+  }
+
+  function rememberTranscriptItem(item, opts = {}) {
+    if (!item) return null;
+    state.transcriptItem = item;
+    state.transcriptItemKey = routeVideoKey(item.bvid, item.page || 1);
+    if (opts.pin) zhfPinItemId(item.bvid);
+    return item;
+  }
+
+  function zhfEscape(text) {
+    return typeof escapeHtml === "function" ? escapeHtml(text) : String(text || "")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function zhfSanitizeReadingHtml(html) {
+    return String(html || "")
+      .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+      .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+      .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, "")
+      .replace(/on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      .replace(/javascript:/gi, "");
+  }
+
+  function zhfSplitMermaidDocument(text) {
+    const raw = String(text || "").replace(/\r\n/g, "\n");
+    const title = (raw.match(/^#\s+(.+)$/m) || [])[1]?.trim() || "";
+    const sections = [];
+    const fenceRe = /```mermaid\s*\n([\s\S]*?)```/gi;
+    let lastIndex = 0;
+    let match = fenceRe.exec(raw);
+    let index = 0;
+    while (match) {
+      const before = raw.slice(lastIndex, match.index);
+      const headingMatch = before.match(/##\s+(.+)\s*$/m);
+      const heading = headingMatch?.[1]?.trim() || `图 ${index + 1}`;
+      const prose = before.replace(/##\s+.+\s*$/m, "").replace(/^#\s+.+$/m, "").trim();
+      sections.push({ heading, mermaid: String(match[1] || "").trim(), prose });
+      lastIndex = match.index + match[0].length;
+      index += 1;
+      match = fenceRe.exec(raw);
+    }
+    const tail = raw.slice(lastIndex).trim();
+    if (!sections.length) {
+      return { title, sections: [{ heading: title || "后处理", mermaid: "", prose: raw.trim() }] };
+    }
+    if (tail) {
+      const last = sections[sections.length - 1];
+      last.prose = [last.prose, tail].filter(Boolean).join("\n\n");
+    }
+    return { title, sections };
+  }
+
+  function zhfEnsureShell() {
+    const md = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]');
+    if (!md) return null;
+    let panes = md.querySelector('[data-role="zhf-panes"]');
+    if (!panes) {
+      panes = document.createElement("div");
+      panes.dataset.role = "zhf-panes";
+      panes.className = "zhf-panes";
+      md.appendChild(panes);
+    }
+    return {
+      md,
+      content: md.querySelector('[data-role="ai-content"]'),
+      panes,
+    };
+  }
+
+  function zhfSyncShell() {
+    const shell = zhfEnsureShell();
+    if (!shell) return null;
+    const post = currentAiWorkbenchStage() === "postprocess" && !state.aiViewingPreprocess;
+    if (shell.content) shell.content.hidden = !!post;
+    shell.panes.hidden = !post;
+    return shell;
+  }
+
+  function zhfGetPane(runId) {
+    const shell = zhfEnsureShell();
+    if (!shell || !runId) return null;
+    const id = String(runId);
+    const safeId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id.replace(/"/g, "");
+    let pane = shell.panes.querySelector(`[data-zhf-pane="${safeId}"]`);
+    if (!pane) {
+      pane = document.createElement("article");
+      pane.className = "zhf-pane";
+      pane.dataset.zhfPane = id;
+      shell.panes.appendChild(pane);
+    }
+    return pane;
+  }
+
+  function zhfShowPane(runId) {
+    const shell = zhfSyncShell();
+    if (!shell) return;
+    const id = String(runId || "");
+    const empty = shell.panes.querySelector("[data-zhf-empty]");
+    if (empty) empty.hidden = true;
+    let active = null;
+    shell.panes.querySelectorAll("[data-zhf-pane]").forEach((pane) => {
+      const on = pane.dataset.zhfPane === id;
+      pane.classList.toggle("is-active", on);
+      pane.hidden = !on;
+      if (on) active = pane;
+    });
+    if (active?._zhfMermaidBlocks?.length) {
+      zhfScheduleMermaid(active, active._zhfMermaidBlocks, shell.md);
+    }
+  }
+
+  function zhfShowTaskEmpty(task) {
+    const shell = zhfSyncShell();
+    if (!shell) return;
+    shell.panes.querySelectorAll("[data-zhf-pane]").forEach((pane) => {
+      pane.classList.remove("is-active");
+      pane.hidden = true;
+    });
+    let empty = shell.panes.querySelector("[data-zhf-empty]");
+    if (!empty) {
+      empty = document.createElement("div");
+      empty.dataset.zhfEmpty = "1";
+      empty.className = "zhf-pane is-active";
+      shell.panes.appendChild(empty);
+    }
+    empty.hidden = false;
+    empty.classList.add("is-active");
+    empty.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◇</div><strong>${zhfEscape(task ? taskDisplayName(task) : "后处理")}</strong><span>这个产物还没有运行结果。点击“运行”生成。</span></div>`;
+  }
+
+  function zhfPaneHash(run) {
+    const raw = String(run?.raw || "");
+    return `${run?.status || ""}:${run?.busy ? "1" : "0"}:${raw.length}:${raw.slice(-96)}`;
+  }
+
+  function zhfWriteStream(pane, text, busy) {
+    let pre = pane.querySelector(":scope > .zhf-stream");
+    if (!pre) {
+      pane.replaceChildren();
+      pre = document.createElement("pre");
+      pre.className = "zhf-stream";
+      pane.appendChild(pre);
+    }
+    pre.textContent = String(text || "正在等待模型返回…");
+    let caret = pane.querySelector(":scope > .zhf-caret");
+    if (busy && !caret) {
+      caret = document.createElement("span");
+      caret.className = "zhf-caret bsb-ai-caret";
+      caret.setAttribute("aria-hidden", "true");
+      pane.appendChild(caret);
+    } else if (!busy && caret) caret.remove();
+    pane.dataset.hydrated = "0";
+  }
+
+  function zhfMountFolio(pane, run, source) {
+    const box = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]');
+    pane.replaceChildren();
+    if (typeof mountHtmlFolio === "function") {
+      try {
+        mountHtmlFolio(pane, source, box);
+      } catch (error) {
+        const wrap = document.createElement("article");
+        wrap.className = "bsb-folio";
+        wrap.innerHTML = `<p>${zhfEscape(String(error?.message || error))}</p>`;
+        pane.appendChild(wrap);
+      }
+    } else {
+      const wrap = document.createElement("article");
+      wrap.className = "bsb-folio";
+      wrap.innerHTML = zhfSanitizeReadingHtml(source) || `<p>${zhfEscape(source || "空阅读页")}</p>`;
+      pane.appendChild(wrap);
+    }
+    pane.dataset.kind = "folio";
+    pane.dataset.hydrated = "1";
+    pane.dataset.renderedHash = zhfPaneHash(run);
+  }
+
+  function zhfScheduleMermaid(host, blocks, scrollRoot) {
+    const nodes = Array.from(host?.querySelectorAll?.(".mermaid[data-bsb-m]") || []);
+    if (!nodes.length || typeof renderMermaidNode !== "function") return;
+    if (host._zhfMermaidIo) {
+      try { host._zhfMermaidIo.disconnect(); } catch { /* ignore */ }
+    }
+    const epoch = state.renderEpoch;
+    const renderOne = (node) => {
+      const idx = Number(node.dataset.bsbM);
+      void renderMermaidNode(node, blocks[idx] || "", idx, epoch);
+    };
+    if (typeof IntersectionObserver === "function") {
+      host._zhfMermaidIo = new IntersectionObserver((entries, observer) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          observer.unobserve(entry.target);
+          renderOne(entry.target);
+        }
+      }, { root: scrollRoot || null, rootMargin: "320px 0px", threshold: 0.01 });
+      nodes.forEach((node) => {
+        if (node.dataset.bsbState === "done" && node.querySelector("svg, .bsb-mermaid-card")) return;
+        node.dataset.bsbState = "pending";
+        host._zhfMermaidIo.observe(node);
+      });
+    } else {
+      nodes.forEach(renderOne);
+    }
+  }
+
+  async function zhfMountBilibiliMarkdown(pane, run, source) {
+    const seq = pane.dataset.paintSeq;
+    const box = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]');
+    const originalSource = String(source || "");
+    const text = typeof sanitizeMermaidTimestampCitationsInMarkdown === "function"
+      ? sanitizeMermaidTimestampCitationsInMarkdown(originalSource)
+      : originalSource;
+    try { await ensureMarkdownCore(); } catch { /* marked / DOMPurify optional */ }
+    if (typeof hasMathSyntax === "function" && hasMathSyntax(text)) {
+      try { await ensureKatex(); } catch { /* math optional */ }
+    }
+    if (seq && pane.dataset.paintSeq !== seq) return;
+    const prepared = typeof prepareMarkdownMath === "function"
+      ? prepareMarkdownMath(text)
+      : { md: text, maths: [] };
+    const mermaidBlocks = [];
+    const esc = typeof escapeHtml === "function" ? escapeHtml : zhfEscape;
+    const md2 = String(prepared.md || "").replace(/```mermaid\s*\n([\s\S]*?)```/gi, (_, code) => {
+      const i = mermaidBlocks.length;
+      mermaidBlocks.push(String(code || "").trim());
+      return `\n\n<div class="mermaid" data-bsb-m="${i}">${esc(String(code || "").trim())}</div>\n\n`;
+    });
+    let html;
+    try {
+      html = typeof marked !== "undefined" && marked.parse ? marked.parse(md2) : simpleMarkdownFallback(md2);
+    } catch {
+      html = typeof simpleMarkdownFallback === "function" ? simpleMarkdownFallback(md2) : `<pre>${esc(md2)}</pre>`;
+    }
+    if (prepared.maths?.length && typeof replaceMathPlaceholders === "function") {
+      html = replaceMathPlaceholders(html, prepared.maths, katexToHtml);
+    }
+    if (typeof sanitizeRenderedHtml === "function") html = sanitizeRenderedHtml(html);
+    pane.innerHTML = html || `<p>${esc(text || "空产物")}</p>`;
+    pane.querySelectorAll("a[href]").forEach((a) => {
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+    });
+    try { if (typeof linkifyTimestamps === "function") linkifyTimestamps(pane); } catch { /* ignore */ }
+    try { if (typeof buildToc === "function") buildToc(pane); } catch { /* ignore */ }
+    pane._zhfMermaidBlocks = mermaidBlocks;
+    if (mermaidBlocks.length) zhfScheduleMermaid(pane, mermaidBlocks, box);
+    if (typeof hasCodeSyntax === "function" && hasCodeSyntax(text) && typeof enhanceCodeBlocks === "function") {
+      try { await enhanceCodeBlocks(pane, state.renderEpoch); } catch { /* ignore */ }
+    }
+    if (seq && pane.dataset.paintSeq !== seq) return;
+    pane.dataset.kind = mermaidBlocks.length ? "mermaid" : "markdown";
+    pane.dataset.hydrated = "1";
+    pane.dataset.renderedHash = zhfPaneHash(run);
+    pane.dataset.zhfRun = String(run?.id || "");
+  }
+
+  function zhfMountMermaidFallback(pane, run, source) {
+    pane.dataset.paintSeq = String((Number(pane.dataset.paintSeq || 0) || 0) + 1);
+    void zhfMountBilibiliMarkdown(pane, run, source);
+  }
+
+  function zhfMountPlain(pane, run, source) {
+    pane.dataset.paintSeq = String((Number(pane.dataset.paintSeq || 0) || 0) + 1);
+    void zhfMountBilibiliMarkdown(pane, run, source);
+  }
+
+  function zhfLibGlobal(name) {
+    const scopes = [];
+    try { scopes.push(pageWindow); } catch { /* ignore */ }
+    try { scopes.push(typeof unsafeWindow !== "undefined" ? unsafeWindow : null); } catch { /* ignore */ }
+    try { scopes.push(window); } catch { /* ignore */ }
+    try { scopes.push(globalThis); } catch { /* ignore */ }
+    for (const scope of scopes) {
+      try {
+        if (scope && scope[name]) return scope[name];
+      } catch { /* ignore */ }
+    }
+    return null;
+  }
+
+  function zhfGmFetchText(url) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest !== "function") {
+        reject(new Error("no GM_xmlhttpRequest"));
+        return;
+      }
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        timeout: 25000,
+        onload: (res) => {
+          if (res.status && res.status >= 400) reject(new Error(`HTTP ${res.status}`));
+          else resolve(String(res.responseText || ""));
+        },
+        onerror: () => reject(new Error("xhr " + url)),
+        ontimeout: () => reject(new Error("timeout " + url)),
+      });
+    });
+  }
+
+  function zhfEvalLibrary(code) {
+    const runner = new Function(code);
+    runner.call(typeof globalThis !== "undefined" ? globalThis : window);
+  }
+
+  function zhfInitMermaid() {
+    const api = zhfLibGlobal("mermaid");
+    if (!api || typeof api.initialize !== "function") return null;
+    if (api.__zhfReady) return api;
+    const config = {
+      startOnLoad: false,
+      theme: "base",
+      securityLevel: "strict",
+      fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif',
+      suppressErrorRendering: true,
+      deterministicIds: false,
+      flowchart: {
+        htmlLabels: false,
+        useMaxWidth: false,
+        curve: "basis",
+        nodeSpacing: 48,
+        rankSpacing: 64,
+        padding: 16,
+      },
+    };
+    try {
+      if (typeof mermaidThemeVariablesForFlavor === "function") {
+        config.themeVariables = mermaidThemeVariablesForFlavor();
+      }
+      if (typeof mermaidThemeCssForFlavor === "function") {
+        config.themeCSS = mermaidThemeCssForFlavor();
+      }
+    } catch { /* theme helpers optional */ }
+    api.initialize(config);
+    api.__zhfReady = true;
+    return api;
+  }
+
+  async function ensureMermaid() {
+    if (zhfInitMermaid()) {
+      state.renderLibs.mermaid = true;
+      return;
+    }
+    if (state.zhfMermaidLoading) {
+      await state.zhfMermaidLoading;
+      if (!zhfInitMermaid()) throw new Error("mermaid unavailable");
+      return;
+    }
+    const urls = [
+      "https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js",
+      "https://unpkg.com/mermaid@10.9.1/dist/mermaid.min.js",
+      "https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js",
+    ];
+    state.zhfMermaidLoading = (async () => {
+      let lastError = null;
+      for (const url of urls) {
+        try {
+          const code = await zhfGmFetchText(url);
+          if (!/mermaid/i.test(code) || code.length < 1000) {
+            throw new Error("bad mermaid payload");
+          }
+          zhfEvalLibrary(code);
+          if (!zhfInitMermaid()) throw new Error("mermaid global missing after eval");
+          state.renderLibs.mermaid = true;
+          return;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      state.renderLibs.mermaid = false;
+      throw lastError || new Error("mermaid load failed");
+    })();
+    try {
+      await state.zhfMermaidLoading;
+    } finally {
+      state.zhfMermaidLoading = null;
+    }
+  }
+
+  async function zhfEnsureMermaidSoft() {
+    try {
+      await ensureMermaid();
+      return !!zhfLibGlobal("mermaid");
+    } catch (error) {
+      console.warn("[zhihuan] mermaid load", error);
+      return false;
+    }
+  }
+
+  function zhfMermaidCode(raw) {
+    let code = String(raw || "").trim();
+    code = code.replace(/^\s*mermaid\s*\r?\n/i, "");
+    if (typeof stripMermaidTimestampCitations === "function") {
+      code = stripMermaidTimestampCitations(code);
+    }
+    return code;
+  }
+
+  function zhfMountMermaidSvg(slot, svg, idx) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = String(svg || "").trim();
+    const svgNode = tpl.content.querySelector("svg");
+    if (!svgNode) throw new Error("Mermaid 未返回有效 SVG");
+    if (typeof buildMermaidCard === "function") {
+      slot.replaceChildren(buildMermaidCard(svgNode, idx, slot));
+      return;
+    }
+    const box = document.createElement("div");
+    box.className = "zhf-mmd-svg";
+    box.appendChild(svgNode);
+    slot.replaceChildren(box);
+  }
+
+  function zhfMarkSlotError(slot, message) {
+    let note = slot.querySelector(".zhf-mmd-err");
+    if (!note) {
+      note = document.createElement("p");
+      note.className = "zhf-mmd-err";
+      slot.appendChild(note);
+    }
+    note.textContent = message;
+  }
+
+  async function zhfHydrateMermaidPane(pane, run) {
+    if (!pane || pane.dataset.kind !== "mermaid") return;
+    if (pane._zhfMermaidBlocks?.length) {
+      zhfScheduleMermaid(pane, pane._zhfMermaidBlocks, document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]'));
+      pane.dataset.hydrated = "1";
+      return;
+    }
+    const slots = [...pane.querySelectorAll(".zhf-mmd")];
+    if (!slots.length) {
+      pane.dataset.hydrated = "1";
+      return;
+    }
+    pane.dataset.zhfRun = String(run?.id || "");
+    pane.querySelectorAll("[data-zhf-mmd-retry]").forEach((button) => {
+      button.disabled = true;
+      button.textContent = "渲染中…";
+    });
+    const ok = await zhfEnsureMermaidSoft();
+    const api = zhfInitMermaid();
+    if (!ok || !api || !pane.isConnected) {
+      slots.forEach((slot) => zhfMarkSlotError(slot, "图库未加载。点「渲染图」重试（走油猴通道，不吃知乎 CSP）。"));
+      pane.dataset.hydrated = "0";
+      return;
+    }
+    let drew = 0;
+    for (const slot of slots) {
+      const src = zhfMermaidCode(slot.querySelector(".zhf-mmd-src")?.textContent || "");
+      if (!src) continue;
+      const idx = Number(slot.dataset.zhfMmd) || 0;
+      try {
+        const id = `zhfMmd${idx}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        const rendered = await api.render(id, src);
+        if (!rendered?.svg || !pane.isConnected) continue;
+        zhfMountMermaidSvg(slot, rendered.svg, idx);
+        drew += 1;
+      } catch (error) {
+        zhfMarkSlotError(slot, `渲染失败：${String(error?.message || error).slice(0, 160)}`);
+      }
+    }
+    pane.dataset.hydrated = drew ? "1" : "0";
+    pane.querySelectorAll("[data-zhf-mmd-retry]").forEach((button) => {
+      button.disabled = false;
+      button.textContent = drew ? "已渲染" : "渲染图";
+    });
+  }
+
+  function zhfPaneLooksPainted(pane) {
+    return !!pane?.querySelector?.(".bsb-folio-shell, .bsb-mermaid-card, .bsb-toc, article.bsb-folio, .mermaid[data-bsb-m]");
+  }
+
+  async function zhfCommitPaneAsync(run, source) {
+    const pane = zhfGetPane(run.id);
+    if (!pane) return;
+    if (state.aiActiveRunId === run.id) zhfShowPane(run.id);
+    const text = source == null ? String(run.raw || "") : String(source || "");
+    const hash = zhfPaneHash({ ...run, raw: text });
+    if (pane.dataset.renderedHash === hash && pane.dataset.hydrated === "1" && zhfPaneLooksPainted(pane)) {
+      if (pane._zhfMermaidBlocks?.length && !pane.querySelector(".bsb-mermaid-card, svg")) {
+        zhfScheduleMermaid(pane, pane._zhfMermaidBlocks, document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]'));
+      }
+      return;
+    }
+    const seq = String((Number(pane.dataset.paintSeq || 0) || 0) + 1);
+    pane.dataset.paintSeq = seq;
+    const kind = zhfPostprocessKind(run, text);
+    try {
+      if (kind === "folio") {
+        try { await ensureMarkdownCore(); } catch { /* DOMPurify optional */ }
+        if (pane.dataset.paintSeq !== seq) return;
+        zhfMountFolio(pane, run, text);
+        return;
+      }
+      await zhfMountBilibiliMarkdown(pane, run, text);
+    } catch (error) {
+      if (pane.dataset.paintSeq !== seq) return;
+      pane.replaceChildren();
+      const pre = document.createElement("pre");
+      pre.className = "zhf-stream";
+      pre.textContent = text || String(error?.message || error || "");
+      pane.appendChild(pre);
+      pane.dataset.kind = kind === "mermaid" ? "mermaid" : "markdown";
+      pane.dataset.hydrated = "1";
+      pane.dataset.renderedHash = hash;
+      console.warn("[zhihuan] postprocess paint", error);
+    }
+  }
+
+  function zhfCommitPane(run, source) {
+    void zhfCommitPaneAsync(run, source);
+  }
+
+  function zhfPaintRun(run) {
+    const pane = zhfGetPane(run.id);
+    if (!pane) return;
+    if (run.busy) {
+      zhfWriteStream(pane, run.raw || run.statusText || "正在生成…", true);
+      return;
+    }
+    if (!run.raw) {
+      pane.replaceChildren();
+      const empty = document.createElement("div");
+      empty.className = "bsb-empty";
+      empty.innerHTML = `<div class="bsb-empty-ico">${run.status === "error" ? "!" : "◇"}</div><strong>${zhfEscape(run.config?.name || run.config?.model || "产物")}</strong><span>${zhfEscape(run.error || run.statusText || "这个产物还没有运行结果。")}</span>`;
+      pane.appendChild(empty);
+      pane.dataset.hydrated = "1";
+      pane.dataset.renderedHash = zhfPaneHash(run);
+      return;
+    }
+    zhfCommitPane(run, run.raw);
+  }
+
+  function zhfSelectRun(runId) {
+    if (state.ui) state.ui.aiStage = "postprocess";
+    state.aiViewingPreprocess = false;
+    applyAiWorkbenchStageUi();
+    const run = state.aiRuns.get(String(runId || ""));
+    if (!run) return;
+    const root = ensurePanel();
+    const box = root.querySelector('[data-role="ai-md"]');
+    const previous = getActiveAiRun();
+    if (previous && previous !== run && box) {
+      previous.scrollTop = box.scrollTop;
+      previous.stickBottom = state.aiStickBottom;
+      previous.userReading = state.aiUserReading;
+    }
+    if (run.taskId) state.aiActiveTaskId = run.taskId;
+    state.aiActiveRunId = run.id;
+    syncActiveRunBridge(run);
+    state.aiStickBottom = run.busy ? run.stickBottom !== false : false;
+    state.aiUserReading = run.busy ? !!run.userReading : true;
+    zhfSyncShell();
+    zhfShowPane(run.id);
+    zhfPaintRun(run);
+    if (box && !run.busy) box.scrollTop = Math.max(0, Number(run.scrollTop) || 0);
+    renderAiResultTabs();
+    refreshAiChips();
+    setAiBusy(anyAiRunBusy());
+    const meta = root.querySelector('[data-role="ai-canvas-meta"]');
+    if (meta) meta.textContent = `${run.promptName || "产物"} · ${run.config?.name || run.config?.model || ""}`;
+    setStatus(`${run.promptName || "产物"} · ${run.config?.name || run.config?.model || ""} · ${run.statusText || run.status}`, run.status === "error" ? "err" : run.status === "done" ? "ok" : undefined);
   }
 
   async function setAiWorkbenchStage(stage, opts = {}) {
@@ -416,11 +1136,206 @@
     applyAiWorkbenchStageUi();
     if (!opts.silent) saveUiGeom();
     if (opts.render === false) return;
-    if (next === "preprocess") await renderPreprocessCanvas();
-    else if (next === "chat") {
+    zhfSyncShell();
+    if (next === "preprocess") {
+      await renderPreprocessCanvas();
+      return;
+    }
+    if (next === "chat") {
       loadStudioChat();
       renderStudioCanvas();
-    } else await renderPostprocessCanvas();
+      return;
+    }
+    renderPostprocessCanvas();
+  }
+
+  function isHtmlFolioSource(text) {
+    const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
+    return zhfPostprocessKind(run, text) === "folio";
+  }
+
+  function extractHtmlFolioSource(text) {
+    const raw = String(text || "");
+    const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
+    const kind = zhfPostprocessKind(run, raw);
+    if (kind === "mermaid") return "";
+    const fence = raw.match(/```html\s*\n([\s\S]*?)```/i);
+    if (fence?.[1] && (kind === "folio" || /bsb-folio/i.test(fence[1]))) return String(fence[1]).trim();
+    const article = raw.match(/<article\b[^>]*class=["'][^"']*\bbsb-folio\b[^>]*>[\s\S]*<\/article>/i);
+    return article ? article[0].trim() : "";
+  }
+
+  function paintAiStreamText(full) {
+    const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
+    if (currentAiWorkbenchStage() === "postprocess" && run) {
+      zhfShowPane(run.id);
+      const pane = zhfGetPane(run.id);
+      if (pane) zhfWriteStream(pane, full, !!run.busy);
+      return;
+    }
+    const host = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-content"]');
+    if (!host) return;
+    let pre = host.querySelector(".zhf-stream, .bsb-ai-stream-body");
+    if (!pre) {
+      host.replaceChildren();
+      pre = document.createElement("pre");
+      pre.className = "zhf-stream";
+      host.appendChild(pre);
+    }
+    pre.textContent = String(full || "…");
+  }
+
+  function renderPostprocessCanvas() {
+    const root = ensurePanel();
+    if (state.ui) state.ui.aiStage = "postprocess";
+    state.aiViewingPreprocess = false;
+    applyAiWorkbenchStageUi();
+    renderAiResultTabs();
+    zhfSyncShell();
+    const meta = root.querySelector('[data-role="ai-canvas-meta"]');
+    const tasks = currentPostTasks().filter((t) => t.enabled !== false);
+    const task = tasks.find((t) => t.id === state.aiActiveTaskId) || tasks[0];
+    const runs = task
+      ? state.aiRunOrder.map((id) => state.aiRuns.get(id)).filter((r) => r?.taskId === task.id)
+      : [];
+    const preferred = runs.find((r) => r.id === state.aiActiveRunId) || runs[0];
+    if (preferred) {
+      zhfSelectRun(preferred.id);
+      return;
+    }
+    if (task) {
+      selectAiOutputTask(task.id);
+      return;
+    }
+    const shell = zhfEnsureShell();
+    if (meta) meta.textContent = "暂无后处理产物";
+    if (shell) {
+      shell.panes.innerHTML = '<div class="bsb-empty"><div class="bsb-empty-ico">◇</div><strong>还没有后处理产物</strong><span>打开“处理方案”添加全 Mermaid 学习图谱或 HTML 阅读页。</span></div>';
+    }
+    saveUiGeom();
+  }
+
+  function selectAiOutputTask(taskId) {
+    if (state.ui) state.ui.aiStage = "postprocess";
+    state.aiViewingPreprocess = false;
+    applyAiWorkbenchStageUi();
+    const task = currentPostTasks().find((t) => t.id === String(taskId || ""));
+    if (!task) return Promise.resolve();
+    state.aiActiveTaskId = task.id;
+    const runs = state.aiRunOrder.map((id) => state.aiRuns.get(id)).filter((r) => r?.taskId === task.id);
+    renderAiResultTabs();
+    zhfSyncShell();
+    if (runs.length) {
+      const preferred = runs.find((r) => r.id === state.aiActiveRunId) || runs[0];
+      zhfSelectRun(preferred.id);
+      return Promise.resolve();
+    }
+    zhfShowTaskEmpty(task);
+    return Promise.resolve();
+  }
+
+  function selectAiRun(runId) {
+    zhfSelectRun(runId);
+    return Promise.resolve();
+  }
+
+  function loadScriptOnce(src, globalCheck) {
+    const ready = () => {
+      if (globalCheck && globalCheck()) return true;
+      const hint = String(src || "");
+      if (/mermaid/i.test(hint)) return !!zhfLibGlobal("mermaid");
+      if (/marked/i.test(hint)) return !!zhfLibGlobal("marked");
+      if (/purify|dompurify/i.test(hint)) return !!zhfLibGlobal("DOMPurify");
+      if (/katex/i.test(hint)) return !!zhfLibGlobal("katex");
+      if (/highlight/i.test(hint)) return !!zhfLibGlobal("hljs");
+      return false;
+    };
+    return (async () => {
+      if (ready()) return;
+      try {
+        const code = await zhfGmFetchText(src);
+        zhfEvalLibrary(code);
+        if (ready()) return;
+      } catch { /* page tag fallback below */ }
+      await new Promise((resolve, reject) => {
+        if (ready()) return resolve();
+        const existed = document.querySelector(`script[data-bsb-src="${src}"]`);
+        if (existed) {
+          if (existed.dataset.bsbState === "ok" && ready()) return resolve();
+          if (existed.dataset.bsbState === "err") return reject(new Error("load " + src));
+          const timer = window.setTimeout(() => reject(new Error("timeout " + src)), 8000);
+          existed.addEventListener("load", () => { clearTimeout(timer); if (ready()) resolve(); else reject(new Error("load " + src)); }, { once: true });
+          existed.addEventListener("error", () => { clearTimeout(timer); reject(new Error("load " + src)); }, { once: true });
+          return;
+        }
+        const script = document.createElement("script");
+        script.src = src;
+        script.async = true;
+        script.dataset.bsbSrc = src;
+        const timer = window.setTimeout(() => {
+          script.dataset.bsbState = "err";
+          reject(new Error("timeout " + src));
+        }, 8000);
+        script.onload = () => {
+          clearTimeout(timer);
+          script.dataset.bsbState = "ok";
+          if (ready()) resolve();
+          else reject(new Error("load " + src));
+        };
+        script.onerror = () => {
+          clearTimeout(timer);
+          script.dataset.bsbState = "err";
+          reject(new Error("failed to load " + src));
+        };
+        (document.head || document.documentElement).appendChild(script);
+      });
+    })();
+  }
+
+  async function selectPreprocessResult() {
+    const run = state.preprocessRun;
+    if (!run) return;
+    if (state.ui) state.ui.aiStage = "preprocess";
+    state.aiInputView = "processed";
+    applyAiWorkbenchStageUi();
+    state.aiViewingPreprocess = true;
+    zhfSyncShell();
+    renderAiResultTabs();
+    await renderPreprocessCanvas();
+    setStatus(
+      `预处理 · ${run.promptName || "字幕规范化"} · ${run.statusText || run.status}`,
+      run.status === "error" ? "err" : run.status === "done" ? "ok" : undefined,
+    );
+  }
+
+  async function renderAiMarkdown(md, { streaming } = {}) {
+    if (state.aiViewingPreprocess || currentAiWorkbenchStage() === "preprocess") {
+      if (streaming) {
+        paintAiStreamText(md);
+        return;
+      }
+      await renderPreprocessCanvas();
+      return;
+    }
+    if (currentAiWorkbenchStage() === "postprocess" && !state.aiViewingPreprocess) {
+      const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
+      if (run) {
+        if (streaming) {
+          const pane = zhfGetPane(run.id);
+          if (pane) zhfWriteStream(pane, md, true);
+        } else zhfCommitPane(run, md);
+        return;
+      }
+    }
+    if (streaming) {
+      paintAiStreamText(md);
+      return;
+    }
+    const host = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-content"]');
+    if (!host) return;
+    host.hidden = false;
+    host.dataset.paintSeq = String((Number(host.dataset.paintSeq || 0) || 0) + 1);
+    await zhfMountBilibiliMarkdown(host, { id: "ai-content", raw: md, status: "done" }, md);
   }
 
   function harvestBvidsFromDom() {
@@ -789,9 +1704,1220 @@
     location.href = `https://www.zhihu.com/people/${job.userId}/${job.sections[job.index]}`;
   }
 
+  function zhfCatalogInit() {
+    if (!Array.isArray(state.zhfCatalog)) state.zhfCatalog = [];
+    if (!Array.isArray(state.zhfQueue)) state.zhfQueue = [];
+    if (!(state.zhfSessions instanceof Map)) state.zhfSessions = new Map();
+    if (!state.zhfDisplayKey) {
+      const id = extractBvid(location.href) || state.zhfPinnedItemId || "";
+      if (id) state.zhfDisplayKey = routeVideoKey(id, 1);
+    }
+  }
+
+  function zhfQueueLimit() {
+    const raw = Number(state.preprocessConcurrency);
+    if (!Number.isFinite(raw)) return 10;
+    return Math.max(1, Math.min(10, Math.floor(raw)));
+  }
+
+  function zhfAcquireSlot() {
+    const limit = zhfQueueLimit();
+    if ((Number(state.zhfSlotUsed) || 0) < limit) {
+      state.zhfSlotUsed = (Number(state.zhfSlotUsed) || 0) + 1;
+      return Promise.resolve();
+    }
+    if (!Array.isArray(state.zhfSlotWait)) state.zhfSlotWait = [];
+    return new Promise((resolve) => { state.zhfSlotWait.push(resolve); });
+  }
+
+  function zhfReleaseSlot() {
+    const wait = Array.isArray(state.zhfSlotWait) ? state.zhfSlotWait : [];
+    if (wait.length) {
+      const next = wait.shift();
+      next();
+      return;
+    }
+    state.zhfSlotUsed = Math.max(0, (Number(state.zhfSlotUsed) || 1) - 1);
+    zhfKickQueue();
+  }
+
+  function zhfChunkWorkerCount() {
+    const limit = zhfQueueLimit();
+    const inflight = Math.max(1, Number(state.zhfInflight) || 1);
+    return Math.max(1, Math.min(limit, Math.floor(limit / inflight)));
+  }
+
+  function zhfPostprocessRank(run) {
+    const id = String(run?.promptId || "");
+    const name = String(run?.promptName || "");
+    if (id === DEFAULT_PROMPT_ID || /mermaid-learning-map/i.test(id)) return 0;
+    if (/mermaid|图谱/i.test(name) && !/html|阅读页|folio/i.test(name)) return 0;
+    if (id === DEFAULT_HTML_FOLIO_PROMPT_ID || /html-reading-folio/i.test(id)) return 1;
+    if (/html|阅读页|folio/i.test(name)) return 1;
+    return 2;
+  }
+
+  async function runAiPostprocessRuns(runIds, vars, commonMeta) {
+    const runs = (runIds || []).map((id) => state.aiRuns.get(id)).filter(Boolean);
+    if (!runs.length) return;
+    setStatus("后处理 · Mermaid 与 HTML 同时生成");
+    await Promise.allSettled(runs.map(async (run) => {
+      if (state.aiAbort) return;
+      await zhfAcquireSlot();
+      try {
+        return await runAiProfile(run, vars, run.promptProfile, commonMeta);
+      } finally {
+        zhfReleaseSlot();
+      }
+    }));
+  }
+
+  function zhfPaintPreprocessProgress(itemKey, pre) {
+    if (state.zhfDisplayKey !== itemKey) return;
+    state.preprocessRun = pre;
+    const root = document.getElementById(PANEL_ID);
+    if (!root) return;
+    const status = root.querySelector('[data-role="ai-preprocess-status"]');
+    if (status) status.textContent = pre.statusText || "处理中";
+    const meta = root.querySelector('[data-role="ai-canvas-meta"]');
+    if (meta && typeof currentAiWorkbenchStage === "function" && currentAiWorkbenchStage() === "preprocess") {
+      meta.textContent = pre.statusText || "AI 处理正文";
+    }
+    if (
+      typeof currentAiWorkbenchStage === "function"
+      && currentAiWorkbenchStage() === "preprocess"
+      && state.aiInputView === "processed"
+      && pre.busy
+    ) {
+      const content = root.querySelector('[data-role="ai-content"]');
+      if (content) {
+        content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span>${zhfEscape(pre.statusText || "处理中")}</span></div>`;
+      }
+    }
+  }
+
+  function zhfSetJobProgress(itemKey, patch, opts = {}) {
+    if (!itemKey) return;
+    zhfCatalogInit();
+    const snap = state.zhfSessions.get(itemKey) || {
+      updatedAt: Date.now(),
+      aiRuns: new Map(),
+      aiRunOrder: [],
+      aiSessionInput: null,
+      preprocessRun: null,
+    };
+    const prev = snap.preprocessRun || {};
+    snap.preprocessRun = {
+      ...prev,
+      busy: patch.busy != null ? !!patch.busy : !!prev.busy,
+      status: patch.status || prev.status || "running",
+      statusText: patch.statusText || prev.statusText || "",
+      stage: patch.stage || prev.stage || "",
+      completedChunks: patch.completedChunks != null ? patch.completedChunks : prev.completedChunks,
+      totalChunks: patch.totalChunks != null ? patch.totalChunks : prev.totalChunks,
+      raw: patch.raw !== undefined ? patch.raw : prev.raw,
+      text: patch.text !== undefined ? patch.text : prev.text,
+    };
+    snap.updatedAt = Date.now();
+    state.zhfSessions.set(itemKey, snap);
+    const entry = (state.zhfCatalog || []).find((e) => e.id === zhfStripPage(itemKey) || e.key === itemKey);
+    if (entry && entry.status === "running") entry.stageText = snap.preprocessRun.statusText;
+    zhfPaintPreprocessProgress(itemKey, snap.preprocessRun);
+    if (opts.rail !== false) zhfRenderRail();
+  }
+
+  function zhfCommitJobSnap(itemKey, snap) {
+    if (!itemKey || !snap) return;
+    zhfCatalogInit();
+    snap.updatedAt = Date.now();
+    state.zhfSessions.set(itemKey, snap);
+    zhfEvictMemorySessions(itemKey);
+    void zhfPersistSession(itemKey, snap);
+    if (state.zhfDisplayKey !== itemKey) return;
+    zhfApplySession(snap);
+    if (state.zhfMuteUi) return;
+    try {
+      if (typeof renderAiResultTabs === "function") renderAiResultTabs();
+    } catch { /* ignore */ }
+  }
+
+  function zhfBuildTaskPlans() {
+    const profiles = state.aiProfiles?.length ? state.aiProfiles : loadAiProfiles();
+    const promptLibrary = typeof loadPromptProfiles === "function" ? loadPromptProfiles() : { prompts: state.promptProfiles || [] };
+    const configured = (typeof currentPostTasks === "function" ? currentPostTasks() : []).filter((t) => t.enabled !== false);
+    const profileMap = new Map(profiles.map((p) => [p.id, p]));
+    const plans = configured.map((task) => {
+      const prompt = (promptLibrary.prompts || []).find((p) => p.id === task.promptId && p.stage === "postprocess") || null;
+      const models = (task.modelIds || []).map((id) => profileMap.get(id)).filter((p) => p?.enabled && p.apiKey && p.baseUrl && p.model);
+      return { task, prompt, models };
+    }).filter((plan) => plan.prompt && (String(plan.prompt.systemPrompt || "").trim() || String(plan.prompt.userPromptTemplate || "").trim()) && plan.models.length);
+    return { profiles, promptLibrary, plans };
+  }
+
+  async function zhfRequestIsolatedChunk(job, cfg, prompt, settings, workerId) {
+    let lastError = null;
+    for (let attempt = 0; attempt <= settings.retries; attempt++) {
+      if (state.aiAbort) throw new Error("用户停止");
+      const runtime = createAiRuntime(`PRE ${job.item.bvid} ${job.chunkIndex + 1}`);
+      const vars = {
+        title: job.item.title || "",
+        bvid: `${job.item.bvid || ""}${(job.item.page || 1) > 1 ? ` P${job.item.page}` : ""}`,
+        author: job.item.author || "",
+        subtitle: job.chunk.text,
+        rawSubtitle: job.raw,
+        chunkIndex: job.chunkIndex + 1,
+        chunkCount: job.chunkCount,
+        chunkStart: formatClock(job.chunk.chunkStartSec),
+        coreStart: formatClock(job.chunk.coreStartSec),
+        chunkEnd: formatClock(job.chunk.endSec),
+      };
+      const attemptSuffix = attempt ? ` · 重试 ${attempt}/${settings.retries}` : "";
+      const label = `${job.item.bvid} · 块 ${job.chunkIndex + 1}/${job.chunkCount} · W${workerId}${attemptSuffix}`;
+      try {
+        await zhfAcquireSlot();
+        try {
+          return await requestPreprocessChunk(runtime, cfg, prompt, vars, label);
+        } finally {
+          zhfReleaseSlot();
+          if (typeof abortPreprocessChildRuntime === "function") abortPreprocessChildRuntime(runtime);
+        }
+      } catch (error) {
+        lastError = error;
+        if (state.aiAbort || /用户停止|abort/i.test(String(error?.message || error))) throw error;
+        if (attempt >= settings.retries) break;
+        await sleep(Math.min(2500, 600 * (attempt + 1)));
+      }
+    }
+    throw lastError || new Error("预处理分块失败");
+  }
+
+  async function zhfPreprocessIsolated(item, prompt, cfg, itemKey) {
+    const settings = currentPreprocessSettings();
+    const raw = cuesToAiText(item.data || [], item.bvid, item.page || 1);
+    const cacheKey = preprocessCacheKey(item, raw, prompt, cfg, settings);
+    const cached = state.forcePreprocessOnce ? null : await persistentCacheRead(cacheKey);
+    if (cached?.value?.text) {
+      item.preprocessedText = String(cached.value.text);
+      zhfSetJobProgress(itemKey, {
+        busy: false,
+        status: "done",
+        stage: "preprocess-cache",
+        statusText: "预处理命中缓存",
+        raw: item.preprocessedText,
+        text: item.preprocessedText,
+      });
+      return item.preprocessedText;
+    }
+    const chunks = splitCuesForPreprocess(item, settings);
+    if (!chunks.length) {
+      item.preprocessedText = raw;
+      return raw;
+    }
+    const outputs = new Array(chunks.length);
+    const jobs = chunks.map((chunk, chunkIndex) => ({
+      item,
+      raw,
+      chunk,
+      chunkIndex,
+      chunkCount: chunks.length,
+    }));
+    zhfSetJobProgress(itemKey, {
+      busy: true,
+      status: "running",
+      stage: "preprocess",
+      statusText: `预处理 · 0/${chunks.length} 块`,
+      completedChunks: 0,
+      totalChunks: chunks.length,
+    });
+    let done = 0;
+    await runPreprocessWorkerPool(jobs, zhfChunkWorkerCount(), async (job, workerId) => {
+      outputs[job.chunkIndex] = await zhfRequestIsolatedChunk(job, cfg, prompt, settings, workerId);
+      done += 1;
+      zhfSetJobProgress(itemKey, {
+        busy: true,
+        status: "running",
+        stage: "preprocess",
+        statusText: `预处理 · ${done}/${chunks.length} 块`,
+        completedChunks: done,
+        totalChunks: chunks.length,
+      }, { rail: done === chunks.length || done % 2 === 0 });
+    });
+    const text = stitchPreprocessChunks(chunks, outputs);
+    item.preprocessedText = text;
+    persistentCacheWrite(cacheKey, {
+      text,
+      bvid: item.bvid,
+      page: item.page || 1,
+      model: cfg.model,
+      chunkSettings: settings,
+      chunkCount: chunks.length,
+    }, PREPROCESS_CACHE_TTL_MS).catch(() => {});
+    return text;
+  }
+
+  async function zhfRunSlotProfile(run, vars, promptProfile, commonMeta, itemKey) {
+    const cfg = run.config;
+    run.abort = false;
+    run.busy = true;
+    run.status = "running";
+    run.statusText = `正在连接 · max_tokens=${cfg.maxTokens}`;
+    run.startedAt = Date.now();
+    run.sourceBvids = [...(commonMeta.sourceBvids || [])];
+    const messages = buildAiMessagesForProfile(cfg, vars, promptProfile);
+    if (!messages.length) {
+      run.busy = false;
+      run.status = "error";
+      run.statusText = "提示词为空";
+      run.error = "当前提示词没有可发送内容";
+      return run;
+    }
+    await zhfAcquireSlot();
+    try {
+      await new Promise((resolve, reject) => {
+        requestChatCompletion({
+          runtime: run,
+          baseUrl: cfg.baseUrl,
+          apiKey: cfg.apiKey,
+          model: cfg.model,
+          temperature: cfg.temperature,
+          maxTokens: cfg.maxTokens,
+          messages,
+          stream: cfg.stream !== false,
+          onStatus(msg) { run.statusText = msg; },
+          onDelta(_delta, full) {
+            run.raw = typeof sanitizeMermaidTimestampCitationsInMarkdown === "function"
+              ? sanitizeMermaidTimestampCitationsInMarkdown(full)
+              : String(full || "");
+            if (state.zhfDisplayKey === itemKey && run.id === state.aiActiveRunId && currentAiWorkbenchStage() === "postprocess") {
+              paintAiStreamText(run.raw);
+            }
+          },
+          onDone(full) {
+            const text = String(full || run.raw || "");
+            run.raw = typeof sanitizeMermaidTimestampCitationsInMarkdown === "function"
+              ? sanitizeMermaidTimestampCitationsInMarkdown(text)
+              : text;
+            resolve();
+          },
+          onError(err) {
+            reject(err instanceof Error ? err : new Error(String(err || "AI 请求失败")));
+          },
+        });
+      });
+      if (run.abort || state.aiAbort) {
+        run.busy = false;
+        run.status = "stopped";
+        run.statusText = "已停止";
+        run.finishedAt = Date.now();
+        return run;
+      }
+      run.busy = false;
+      run.status = "done";
+      run.statusText = `完成 · ${String(run.raw || "").length} 字符`;
+      run.finishedAt = Date.now();
+      if (state.zhfDisplayKey === itemKey && run.id === state.aiActiveRunId && currentAiWorkbenchStage() === "postprocess" && run.raw) {
+        await renderAiMarkdown(run.raw, { streaming: false });
+      }
+    } catch (error) {
+      const message = String(error?.message || error || "未知错误");
+      run.busy = false;
+      run.status = /用户停止|abort/i.test(message) ? "stopped" : "error";
+      run.statusText = run.status === "stopped" ? "已停止" : `失败 · ${message.slice(0, 80)}`;
+      run.error = run.status === "error" ? message : "";
+      run.finishedAt = Date.now();
+      if (run.status === "error") throw error;
+    } finally {
+      zhfReleaseSlot();
+    }
+    return run;
+  }
+
+  async function zhfRunIsolatedPipeline(item) {
+    if (!item) throw new Error("没有篇目");
+    const itemKey = routeVideoKey(item.bvid, item.page || 1);
+    const mute = state.zhfDisplayKey !== itemKey;
+    if (mute) {
+      state.zhfMuteDepth = (Number(state.zhfMuteDepth) || 0) + 1;
+      state.zhfMuteUi = true;
+    }
+    try {
+      return await zhfRunIsolatedPipelineBody(item, itemKey);
+    } finally {
+      if (mute) {
+        state.zhfMuteDepth = Math.max(0, (Number(state.zhfMuteDepth) || 1) - 1);
+        state.zhfMuteUi = state.zhfMuteDepth > 0;
+      }
+    }
+  }
+
+  async function zhfRunIsolatedPipelineBody(item, itemKey) {
+    const { profiles, promptLibrary, plans } = zhfBuildTaskPlans();
+    if (!plans.length) throw new Error("没有可运行的后处理产物");
+    const preprocessPrompt = (promptLibrary.prompts || []).find((p) => p.id === state.activePrePromptId && p.stage === "preprocess") || null;
+    const preprocessConfig = state.preprocessEnabled && typeof getPreprocessModelConfig === "function"
+      ? getPreprocessModelConfig(profiles)
+      : null;
+    if (state.preprocessEnabled && (!preprocessPrompt || !preprocessConfig)) {
+      throw new Error("预处理已开启，但 Prompt / 模型不完整");
+    }
+    zhfSetJobProgress(itemKey, {
+      busy: true,
+      status: "running",
+      stage: "capture",
+      statusText: "准备正文",
+    });
+    const rawBuilt = typeof buildSubtitlePayload === "function" ? buildSubtitlePayload([item]) : cuesToAiText(item.data || [], item.bvid, item.page || 1);
+    let stageInput = rawBuilt;
+    zhfSetJobProgress(itemKey, {
+      busy: true,
+      status: "running",
+      stage: "raw-ready",
+      statusText: "原始正文已就绪",
+      raw: rawBuilt,
+    });
+    if (state.preprocessEnabled) {
+      stageInput = await zhfPreprocessIsolated(item, preprocessPrompt, preprocessConfig, itemKey);
+    }
+    const cut = truncateForAi(stageInput, MAX_SUBTITLE_CHARS);
+    const vars = {
+      title: item.title || "",
+      bvid: item.bvid,
+      author: item.author || "",
+      subtitle: cut.text,
+      rawSubtitle: rawBuilt,
+      processedSubtitle: state.preprocessEnabled ? stageInput : "",
+    };
+    const commonMeta = {
+      sourceBvids: [item.bvid],
+      truncated: !!cut.truncated,
+      readyCount: 1,
+      preprocessEnabled: !!state.preprocessEnabled,
+    };
+    const sessionId = `zhf-${String(item.bvid || "").replace(/[^\w-]+/g, "")}-${Date.now().toString(36)}`;
+    const aiRuns = new Map();
+    const aiRunOrder = [];
+    for (const plan of plans) {
+      for (const profile of plan.models) {
+        const run = createAiRun(profile, sessionId, plan.task, plan.prompt);
+        aiRuns.set(run.id, run);
+        aiRunOrder.push(run.id);
+      }
+    }
+    const snap = {
+      updatedAt: Date.now(),
+      aiRuns,
+      aiRunOrder,
+      aiSessionInput: { sessionId, vars, preprocessEnabled: !!state.preprocessEnabled, commonMeta },
+      preprocessRun: {
+        raw: stageInput,
+        text: stageInput,
+        status: "done",
+        busy: false,
+        statusText: "完成",
+      },
+      aiActiveRunId: aiRunOrder[0] || "",
+      aiActiveTaskId: plans[0]?.task?.id || "",
+      aiRaw: "",
+      aiRenderedText: "",
+      aiPendingText: "",
+      aiInputView: state.preprocessEnabled ? "processed" : "raw",
+      aiViewingPreprocess: false,
+    };
+    zhfCommitJobSnap(itemKey, snap);
+    zhfSetJobProgress(itemKey, {
+      busy: false,
+      status: "done",
+      stage: "postprocess",
+      statusText: "预处理完成 · 后处理 Mermaid / HTML 同时生成",
+      raw: stageInput,
+      text: stageInput,
+    });
+    const postRuns = aiRunOrder.map((id) => aiRuns.get(id)).filter(Boolean);
+    await Promise.allSettled(postRuns.map((run) => {
+      if (state.aiAbort) return Promise.resolve();
+      return zhfRunSlotProfile(run, vars, run.promptProfile, commonMeta, itemKey);
+    }));
+    zhfSetJobProgress(itemKey, {
+      busy: false,
+      status: "done",
+      stage: "done",
+      statusText: "预处理完成 · 后处理已结束",
+      raw: stageInput,
+      text: stageInput,
+    });
+    zhfCommitJobSnap(itemKey, snap);
+    return snap;
+  }
+
+  function zhfSessionCacheKey(itemKey) {
+    return `zhf-session:${itemKey}`;
+  }
+
+  function zhfReadLiveSnap() {
+    return {
+      updatedAt: Date.now(),
+      aiRuns: state.aiRuns,
+      aiRunOrder: Array.isArray(state.aiRunOrder) ? state.aiRunOrder.slice() : [],
+      aiSessionInput: state.aiSessionInput,
+      preprocessRun: state.preprocessRun,
+      aiActiveRunId: state.aiActiveRunId,
+      aiActiveTaskId: state.aiActiveTaskId,
+      aiRaw: state.aiRaw,
+      aiRenderedText: state.aiRenderedText,
+      aiPendingText: state.aiPendingText,
+      aiInputView: state.aiInputView,
+      aiViewingPreprocess: state.aiViewingPreprocess,
+    };
+  }
+
+  function zhfCompactSnap(key, snap) {
+    const runs = [];
+    for (const id of snap.aiRunOrder || []) {
+      const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(id) : null;
+      if (!run) continue;
+      runs.push({
+        id: run.id,
+        taskId: run.taskId || "",
+        profileId: run.profileId || "",
+        promptId: run.promptId || "",
+        promptName: run.promptName || "",
+        modelName: run.config?.name || run.config?.model || "",
+        raw: String(run.raw || ""),
+        status: run.status || "",
+        statusText: run.statusText || "",
+      });
+    }
+    const budget = 180000;
+    let total = runs.reduce((n, run) => n + run.raw.length, 0);
+    if (total > budget) {
+      const scale = budget / total;
+      runs.forEach((run) => {
+        const keep = Math.max(2000, Math.floor(run.raw.length * scale));
+        if (run.raw.length > keep) run.raw = `${run.raw.slice(0, keep)}\n\n…(缓存截断)`;
+      });
+    }
+    return {
+      key,
+      updatedAt: Date.now(),
+      preprocessText: String(snap.preprocessRun?.raw || snap.aiSessionInput?.vars?.processedSubtitle || ""),
+      preprocessEnabled: !!(snap.preprocessRun || snap.aiSessionInput?.preprocessEnabled),
+      inputView: snap.aiInputView || "raw",
+      activeRunId: snap.aiActiveRunId || "",
+      activeTaskId: snap.aiActiveTaskId || "",
+      runs,
+    };
+  }
+
+  function zhfHydrateSnap(compact) {
+    const aiRuns = new Map();
+    const aiRunOrder = [];
+    for (const rec of compact?.runs || []) {
+      aiRuns.set(rec.id, {
+        id: rec.id,
+        profileId: rec.profileId,
+        taskId: rec.taskId,
+        promptId: rec.promptId,
+        promptName: rec.promptName,
+        config: { name: rec.modelName, model: rec.modelName },
+        raw: rec.raw || "",
+        status: rec.status || "done",
+        statusText: rec.statusText || "缓存",
+        busy: false,
+        error: "",
+        sourceBvids: [],
+        abort: false,
+      });
+      aiRunOrder.push(rec.id);
+    }
+    const processed = String(compact?.preprocessText || "");
+    return {
+      updatedAt: compact?.updatedAt || Date.now(),
+      aiRuns,
+      aiRunOrder,
+      aiSessionInput: processed
+        ? { vars: { processedSubtitle: processed, subtitle: processed, rawSubtitle: "" }, preprocessEnabled: !!compact.preprocessEnabled }
+        : null,
+      preprocessRun: processed
+        ? { raw: processed, text: processed, status: "done", busy: false, statusText: "缓存" }
+        : null,
+      aiActiveRunId: compact?.activeRunId || aiRunOrder[0] || "",
+      aiActiveTaskId: compact?.activeTaskId || "",
+      aiRaw: aiRuns.get(compact?.activeRunId || aiRunOrder[0])?.raw || "",
+      aiRenderedText: "",
+      aiPendingText: "",
+      aiInputView: compact?.inputView || "raw",
+      aiViewingPreprocess: false,
+    };
+  }
+
+  function zhfEvictMemorySessions(keepKey) {
+    const keep = new Set([keepKey, state.zhfDisplayKey].filter(Boolean));
+    const entries = [...state.zhfSessions.entries()];
+    if (entries.length <= 16) return;
+    entries
+      .filter(([key]) => !keep.has(key))
+      .sort((a, b) => (a[1]?.updatedAt || 0) - (b[1]?.updatedAt || 0))
+      .slice(0, entries.length - 16)
+      .forEach(([key]) => state.zhfSessions.delete(key));
+  }
+
+  async function zhfListSessionCache() {
+    if (typeof openCacheDatabase !== "function") return [];
+    try {
+      const db = await openCacheDatabase();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(CACHE_STORE_NAME, "readonly");
+        const req = tx.objectStore(CACHE_STORE_NAME).openCursor();
+        const out = [];
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return resolve(out);
+          if (String(cursor.key).startsWith("zhf-session:")) out.push(cursor.value);
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  async function zhfEvictPersistSessions() {
+    const recs = await zhfListSessionCache();
+    const keep = [zhfSessionCacheKey(state.zhfDisplayKey || "")];
+    const overflow = recs.length - 16;
+    if (overflow <= 0) return;
+    recs
+      .filter((rec) => !keep.includes(rec.key))
+      .sort((a, b) => (a.value?.updatedAt || a.updatedAt || 0) - (b.value?.updatedAt || b.updatedAt || 0))
+      .slice(0, overflow)
+      .forEach((rec) => persistentCacheDelete(rec.key).catch(() => {}));
+  }
+
+  async function zhfPersistSession(key, snap) {
+    if (typeof persistentCacheWrite !== "function" || !key) return;
+    const compact = zhfCompactSnap(key, snap);
+    if (!compact.runs.length && !compact.preprocessText) return;
+    await persistentCacheWrite(zhfSessionCacheKey(key), compact, PREPROCESS_CACHE_TTL_MS);
+    await zhfEvictPersistSessions();
+  }
+
+  async function zhfLoadSession(key) {
+    zhfCatalogInit();
+    if (state.zhfSessions.has(key)) return state.zhfSessions.get(key);
+    if (typeof persistentCacheRead !== "function") return null;
+    const record = await persistentCacheRead(zhfSessionCacheKey(key));
+    const compact = record?.value;
+    if (!compact?.runs?.length && !compact?.preprocessText) return null;
+    const snap = zhfHydrateSnap(compact);
+    state.zhfSessions.set(key, snap);
+    zhfEvictMemorySessions(key);
+    return snap;
+  }
+
+  function zhfParkLiveSession() {
+    const key = state.zhfDisplayKey || zhfSessionRouteKey();
+    if (!key || key === "zhihuan:active") return;
+    zhfCatalogInit();
+    const snap = zhfReadLiveSnap();
+    state.zhfSessions.set(key, snap);
+    zhfEvictMemorySessions(key);
+    void zhfPersistSession(key, snap);
+  }
+
+  function zhfApplySession(snap) {
+    const empty = !snap;
+    state.aiRuns = !empty && snap.aiRuns instanceof Map ? snap.aiRuns : new Map();
+    state.aiRunOrder = !empty && Array.isArray(snap.aiRunOrder) ? snap.aiRunOrder.slice() : [];
+    state.aiSessionInput = empty ? null : snap.aiSessionInput || null;
+    state.preprocessRun = empty ? null : snap.preprocessRun || null;
+    state.aiActiveRunId = empty ? "" : snap.aiActiveRunId || "";
+    state.aiActiveTaskId = empty ? "" : snap.aiActiveTaskId || "";
+    state.aiRaw = empty ? "" : snap.aiRaw || "";
+    state.aiRenderedText = empty ? "" : snap.aiRenderedText || "";
+    state.aiPendingText = empty ? "" : snap.aiPendingText || "";
+    state.aiInputView = empty ? "raw" : snap.aiInputView || "raw";
+    state.aiViewingPreprocess = empty ? false : !!snap.aiViewingPreprocess;
+  }
+
+  function zhfPanelIsOpen() {
+    return typeof panelIsVisiblyOpen === "function" && panelIsVisiblyOpen();
+  }
+
+  function zhfOpenLikeCtrlB() {
+    const root = typeof ensurePanel === "function" ? ensurePanel() : document.getElementById(PANEL_ID);
+    if (!root) return;
+    const config = state.shortcutConfig || (typeof loadShortcutSettings === "function" ? loadShortcutSettings() : {});
+    if (typeof applyShortcutSummonLayout === "function") {
+      applyShortcutSummonLayout(config.summonLayout || "remember");
+    }
+    root._bsbSetOpen?.(true);
+    if (state.ui?.dock) {
+      state.ui.dockExpanded = true;
+      if (typeof applyPanelGeometry === "function") applyPanelGeometry();
+    }
+    if (typeof setWorkspace === "function") setWorkspace("ai");
+  }
+
+  function zhfIsCurrentEntry(id) {
+    const display = String(state.zhfDisplayKey || "");
+    const item = String(id || "");
+    if (!display || !item) return false;
+    return display === routeVideoKey(item, 1) || display === item || zhfStripPage(display) === item;
+  }
+
+  function zhfApplyDisplay(key) {
+    zhfCatalogInit();
+    state.zhfDisplayKey = key;
+    const id = zhfStripPage(key);
+    zhfPinItemId(id);
+    const item = (state.items || []).find((it) => routeVideoKey(it.bvid, it.page || 1) === key) || null;
+    if (item) rememberTranscriptItem(item, { pin: true });
+    const snap = state.zhfSessions.get(key) || null;
+    if (snap) zhfApplySession(snap);
+    else {
+      zhfApplySession(null);
+      void zhfLoadSession(key).then((loaded) => {
+        if (loaded && state.zhfDisplayKey === key) {
+          zhfApplySession(loaded);
+          if (typeof renderPostprocessCanvas === "function" && state.aiRunOrder.length) renderPostprocessCanvas();
+          else if (typeof renderPreprocessCanvas === "function") renderPreprocessCanvas();
+          zhfRenderRail();
+        }
+      });
+    }
+    try {
+      ensurePanel();
+      setWorkspace("ai", { silent: true });
+      if (state.aiRunOrder.length) setAiWorkbenchStage("postprocess", { silent: true, force: true });
+      else setAiWorkbenchStage("preprocess", { silent: true, force: true });
+      renderList();
+      refreshContextUI();
+      if (typeof renderPostprocessCanvas === "function" && state.aiRunOrder.length) renderPostprocessCanvas();
+    } catch (error) {
+      console.warn("[zhihuan] apply display", error);
+    }
+    zhfRenderRail();
+  }
+
+  function zhfRequestDisplay(id, opts = {}) {
+    const key = routeVideoKey(id, 1);
+    const wasOpen = zhfPanelIsOpen();
+    zhfParkLiveSession();
+    state.zhfDisplayKey = key;
+    zhfRenderRail();
+    zhfApplyDisplay(key);
+    if (!wasOpen && !opts.fromUrl) zhfOpenLikeCtrlB();
+    else {
+      const root = document.getElementById(PANEL_ID);
+      if (root && state.open) {
+        if (state.ui?.dock) state.ui.dockExpanded = true;
+        if (typeof applyPanelGeometry === "function") applyPanelGeometry();
+      }
+      setWorkspace("ai", { silent: true });
+    }
+    setStatus(`知环显示：${(state.zhfCatalog || []).find((e) => e.id === id)?.title || id}`, "ok");
+  }
+
+  function zhfDiscoverRecord(meta, opts = {}) {
+    zhfCatalogInit();
+    const id = extractBvid(meta?.id) || String(meta?.id || "").trim();
+    if (!id) return null;
+    const prev = state.zhfCatalog.find((e) => e.id === id);
+    const next = {
+      id,
+      key: routeVideoKey(id, 1),
+      title: meta.title || prev?.title || id,
+      author: meta.author || prev?.author || "",
+      url: meta.url || prev?.url || "",
+      kind: meta.kind || prev?.kind || "answer",
+      status: prev?.status || "seen",
+      seenAt: prev?.seenAt || Date.now(),
+    };
+    if (!prev) state.zhfCatalog.push(next);
+    else Object.assign(prev, { title: next.title, author: next.author, url: next.url, kind: next.kind });
+    if (state.zhfCatalog.length > 80) state.zhfCatalog = state.zhfCatalog.slice(-80);
+    if (zhfSessionsHasResult(id)) {
+      next.status = "done";
+      if (prev) prev.status = "done";
+    } else {
+      void zhfLoadSession(routeVideoKey(id, 1)).then((loaded) => {
+        if (!loaded || !zhfSessionsHasResult(id)) return;
+        const hit = state.zhfCatalog.find((e) => e.id === id);
+        if (hit && hit.status !== "running") hit.status = "done";
+        state.zhfQueue = (state.zhfQueue || []).filter((qid) => qid !== id);
+        zhfRenderRail();
+      });
+    }
+    const canQueue = opts.enqueue
+      && next.status !== "running"
+      && next.status !== "done"
+      && next.status !== "queued"
+      && typeof enabledAiProfiles === "function"
+      && enabledAiProfiles({ requireReady: true }).length;
+    if (canQueue) {
+      const entry = prev || next;
+      entry.status = "queued";
+      if (!state.zhfQueue.includes(id)) state.zhfQueue.push(id);
+      zhfKickQueue();
+    }
+    zhfRenderRail();
+    return prev || next;
+  }
+
+  function zhfDiscoverCard(card) {
+    if (!card) return;
+    const packed = zhfPackCard(card);
+    if (!packed?.bvid) return;
+    card.dataset.zhfId = packed.bvid;
+    const existing = (state.items || []).find((it) => it.bvid === packed.bvid);
+    if (!existing) {
+      state.items.push({
+        ...packed,
+        selected: false,
+        error: "",
+        sources: ["滚动发现"],
+      });
+    } else if (packed.data?.length && existing.subStatus !== "ok") {
+      existing.data = packed.data;
+      existing.cue_count = packed.cue_count;
+      existing.subStatus = packed.subStatus;
+      existing.title = packed.title || existing.title;
+    }
+    const firstPreview = !state.transcriptItem && packed.bvid;
+    if (firstPreview) rememberTranscriptItem(packed);
+    zhfDiscoverRecord({
+      id: packed.bvid,
+      title: packed.title,
+      author: packed.author,
+      url: packed.url,
+      kind: packed.zhfType || packed.part,
+    }, { enqueue: !!state.autoAnalyzeEnabled });
+    if (
+      firstPreview
+      && typeof currentAiWorkbenchStage === "function"
+      && currentAiWorkbenchStage() === "preprocess"
+      && typeof renderPreprocessCanvas === "function"
+    ) {
+      void renderPreprocessCanvas();
+    }
+  }
+
+  async function zhfEnsureItemReady(id) {
+    let item = (state.items || []).find((it) => it.bvid === id);
+    if (item?.subStatus === "ok" && item.data?.length) return item;
+    const packed = typeof zhfExtractById === "function" ? zhfExtractById(id) : null;
+    if (packed?.cue_count) {
+      if (item) Object.assign(item, packed, { selected: item.selected });
+      else {
+        item = { ...packed, selected: false, error: "", sources: ["滚动发现"] };
+        state.items.push(item);
+      }
+      return item;
+    }
+    if (typeof fetchSubtitle === "function") {
+      const result = await fetchSubtitle(id, 1);
+      if (result?.status === "ok" && result.data?.length) {
+        const next = {
+          bvid: id,
+          title: result.title || item?.title || id,
+          author: result.author || item?.author || "",
+          page: 1,
+          data: result.data,
+          cue_count: result.cue_count,
+          subStatus: "ok",
+          url: result.url || item?.url || "",
+          selected: !!item?.selected,
+          sources: Array.from(new Set([...(item?.sources || []), "队列抓取"])),
+        };
+        if (item) Object.assign(item, next);
+        else {
+          item = next;
+          state.items.push(item);
+        }
+        return item;
+      }
+    }
+    throw new Error("没有正文");
+  }
+
+  async function zhfWithAnalyzeLock(fn) {
+    const prev = state.zhfAnalyzeTail || Promise.resolve();
+    let unlock = () => {};
+    const gate = new Promise((resolve) => { unlock = resolve; });
+    state.zhfAnalyzeTail = prev.then(() => gate);
+    await prev;
+    state.zhfAnalyzeLocked = true;
+    try {
+      while (state.aiBusy || (typeof anyAiRunBusy === "function" && anyAiRunBusy())) {
+        await new Promise((resolve) => setTimeout(resolve, 360));
+      }
+      return await fn();
+    } finally {
+      state.zhfAnalyzeLocked = false;
+      unlock();
+      if (state.zhfPendingDisplay) {
+        const key = state.zhfPendingDisplay;
+        state.zhfPendingDisplay = "";
+        zhfApplyDisplay(key);
+      }
+    }
+  }
+
+  function zhfPipelineComplete() {
+    const postOk = (state.aiRunOrder || []).some((runId) => {
+      const run = state.aiRuns.get(runId);
+      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
+    });
+    const preOk = !state.preprocessEnabled
+      || !!(state.preprocessRun?.raw || state.aiSessionInput?.vars?.processedSubtitle);
+    return postOk && preOk;
+  }
+
+  async function zhfRunFullPipeline(item) {
+    if (!item) throw new Error("没有篇目");
+    item.selected = true;
+    item.page = item.page || 1;
+    await zhfRunIsolatedPipeline(item);
+    if (!zhfSessionsHasResult(item.bvid)) {
+      throw new Error("预处理+后处理未跑完（检查处理方案里的 POST Prompt 与模型）");
+    }
+  }
+
+  async function zhfRunQueueJob(id) {
+    zhfCatalogInit();
+    const entry = state.zhfCatalog.find((e) => e.id === id);
+    if (entry) entry.status = "running";
+    zhfRenderRail();
+    try {
+      const cached = await zhfLoadSession(routeVideoKey(id, 1));
+      if (cached && zhfSessionsHasResult(id)) {
+        if (entry) entry.status = "done";
+        zhfRenderRail();
+        return;
+      }
+      const item = await zhfEnsureItemReady(id);
+      await zhfRunFullPipeline(item);
+      if (entry) entry.status = zhfSessionsHasResult(id) ? "done" : "error";
+    } catch (error) {
+      if (entry) entry.status = "error";
+      console.warn("[zhihuan] queue job", id, error);
+    }
+    zhfRenderRail();
+  }
+
+  function zhfSessionsHasResult(id) {
+    const snap = state.zhfSessions.get(routeVideoKey(id, 1));
+    if (!snap) return false;
+    const runs = snap.aiRunOrder || [];
+    return runs.some((runId) => {
+      const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(runId) : null;
+      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
+    });
+  }
+
+  function zhfKickQueue() {
+    zhfCatalogInit();
+    const limit = zhfQueueLimit();
+    const inflight = Number(state.zhfInflight) || 0;
+    const slots = Math.max(0, limit - inflight);
+    if (!slots || !state.zhfQueue.length) return;
+    const take = state.zhfQueue.splice(0, slots);
+    state.zhfInflight = inflight + take.length;
+    take.forEach((id) => {
+      void zhfRunQueueJob(id).finally(() => {
+        state.zhfInflight = Math.max(0, (Number(state.zhfInflight) || 1) - 1);
+        zhfKickQueue();
+      });
+    });
+  }
+
+  function zhfRailStatus(entry) {
+    const status = typeof entry === "string" ? entry : entry?.status;
+    const stage = typeof entry === "object" ? String(entry?.stageText || "") : "";
+    if (status === "queued") return "排队";
+    if (status === "running") return stage || "处理中";
+    if (status === "done") return "已完成";
+    if (status === "error") return "失败";
+    return "已发现";
+  }
+
+  function zhfEnsureRail() {
+    let rail = document.getElementById("zhf-catalog-rail");
+    if (rail) return rail;
+    rail = document.createElement("aside");
+    rail.id = "zhf-catalog-rail";
+    rail.setAttribute("aria-label", "知环发现目录");
+    document.documentElement.appendChild(rail);
+    rail.addEventListener("click", (event) => {
+      const toggle = event.target.closest?.("[data-zhf-rail-toggle]");
+      if (toggle) {
+        rail.classList.toggle("is-collapsed");
+        return;
+      }
+      const jump = event.target.closest?.("[data-zhf-jump]");
+      if (jump) {
+        event.preventDefault();
+        zhfJumpToPost(jump.dataset.zhfJump);
+        return;
+      }
+      const show = event.target.closest?.("[data-zhf-show]");
+      if (show) {
+        event.preventDefault();
+        zhfRequestDisplay(show.dataset.zhfShow);
+      }
+    });
+    return rail;
+  }
+
+  function zhfJumpToPost(id) {
+    const el = document.querySelector(`[data-zhf-id="${id}"]`)
+      || [...document.querySelectorAll(".AnswerItem, .ArticleItem, .PinItem")].find((card) => {
+        try { return zhfPackCard(card).bvid === id; } catch { return false; }
+      });
+    if (!el) return;
+    el.setAttribute("data-zhf-id", id);
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("zhf-card-flash");
+    window.setTimeout(() => el.classList.remove("zhf-card-flash"), 1400);
+  }
+
+  function zhfRenderRail() {
+    zhfCatalogInit();
+    const rail = zhfEnsureRail();
+    const list = state.zhfCatalog || [];
+    const queued = list.filter((e) => e.status === "queued" || e.status === "running").length;
+    rail.innerHTML = `
+      <button type="button" class="zhf-rail-toggle" data-zhf-rail-toggle>${rail.classList.contains("is-collapsed") ? "目录" : "收起"} · ${list.length}</button>
+      <div class="zhf-rail-body">
+        <div class="zhf-rail-head"><strong>发现的帖子</strong><span>滚动收录 · 点标题定位 · 点「知环显示」才切换面板</span></div>
+        <ol class="zhf-rail-list">
+          ${list.map((entry) => `
+            <li class="zhf-rail-item ${zhfIsCurrentEntry(entry.id) ? "is-active" : ""}" data-status="${zhfEscape(entry.status)}">
+              <button type="button" class="zhf-rail-title" data-zhf-jump="${zhfEscape(entry.id)}" title="${zhfEscape(entry.title)}">${zhfEscape(entry.title)}</button>
+              <span class="zhf-rail-meta">${zhfEscape(zhfRailStatus(entry))}</span>
+              <button type="button" class="zhf-rail-show ${zhfIsCurrentEntry(entry.id) ? "is-on" : ""}" data-zhf-show="${zhfEscape(entry.id)}" aria-pressed="${zhfIsCurrentEntry(entry.id) ? "true" : "false"}">知环显示</button>
+            </li>
+          `).join("") || '<li class="zhf-rail-empty">向下滚动，标题会留在这里</li>'}
+        </ol>
+        <div class="zhf-rail-foot">处理 ${Number(state.zhfInflight) || 0}/${zhfQueueLimit()} · 排队 ${queued} · 空位接下帖</div>
+      </div>
+    `;
+  }
+
+  function zhfWatchDiscover() {
+    if (state.zhfDiscoverBound) return;
+    state.zhfDiscoverBound = true;
+    const scan = () => {
+      (typeof zhfCards === "function" ? zhfCards() : []).forEach((card) => {
+        if (card.dataset.zhfObserved) return;
+        card.dataset.zhfObserved = "1";
+        if (state.zhfDiscoverIo) state.zhfDiscoverIo.observe(card);
+        else zhfDiscoverCard(card);
+      });
+    };
+    if (typeof IntersectionObserver === "function") {
+      state.zhfDiscoverIo = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) zhfDiscoverCard(entry.target);
+        });
+      }, { root: null, rootMargin: "120px 0px", threshold: 0.12 });
+    }
+    scan();
+    new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
+    zhfRenderRail();
+  }
+
+  function abortAiForAutoNavigation() {
+    // 滚动换帖不得拆掉上一篇的生成结果。结果按篇存在 zhfSessions。
+    zhfParkLiveSession();
+  }
+
+  function zhfWrapQuietUi() {
+    if (state.zhfQuietWrapped) return;
+    state.zhfQuietWrapped = true;
+    const hush = (orig) => function zhfQuietWrap() {
+      if (state.zhfMuteUi) return;
+      return orig.apply(this, arguments);
+    };
+    if (typeof renderAiResultTabs === "function") renderAiResultTabs = hush(renderAiResultTabs);
+    if (typeof setStatus === "function") setStatus = hush(setStatus);
+  }
+
+  function zhfWrapFlowDrawerScroll() {
+    if (state.zhfFlowDrawerWrapped) return;
+    if (typeof renderAiFlowDrawer !== "function") return;
+    state.zhfFlowDrawerWrapped = true;
+    const painted = renderAiFlowDrawer;
+    renderAiFlowDrawer = function renderAiFlowDrawerWrapped() {
+      const host = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-flow-drawer"]');
+      const body = host?.querySelector(".bsb-drawer-body");
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const esc = (value) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(value || "")) : String(value || ""));
+      const keep = {
+        body: body ? body.scrollTop : 0,
+        host: host ? host.scrollTop : 0,
+        pageX: window.scrollX,
+        pageY: window.scrollY,
+        taskId: active?.closest?.("[data-flow-task-id]")?.dataset?.flowTaskId || "",
+        addId: active?.getAttribute?.("data-flow-task-model-add") || "",
+        removeId: active?.getAttribute?.("data-flow-task-model-remove") || "",
+      };
+      painted();
+      const nextHost = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-flow-drawer"]');
+      const nextBody = nextHost?.querySelector(".bsb-drawer-body");
+      if (nextBody) nextBody.scrollTop = keep.body;
+      if (nextHost) nextHost.scrollTop = keep.host;
+      window.scrollTo(keep.pageX, keep.pageY);
+      if (!keep.taskId || !nextHost) return;
+      const card = nextHost.querySelector(`[data-flow-task-id="${esc(keep.taskId)}"]`);
+      const focus =
+        (keep.addId && card?.querySelector(`[data-flow-task-model-add="${esc(keep.addId)}"]`))
+        || (keep.removeId && card?.querySelector(`[data-flow-task-model-remove="${esc(keep.removeId)}"]`))
+        || card;
+      focus?.focus?.({ preventScroll: true });
+    };
+  }
+
+  function zhfBindPostprocessWheel() {
+    const root = typeof ensurePanel === "function" ? ensurePanel() : document.getElementById(PANEL_ID);
+    if (!root || root.dataset.zhfWheel === "1") return;
+    root.dataset.zhfWheel = "1";
+    root.addEventListener("wheel", (event) => {
+      if (event.ctrlKey || event.metaKey) return;
+      const md = root.querySelector('[data-role="ai-md"]');
+      if (!md || !md.contains(event.target)) return;
+      const trap = event.target.closest?.(".bsb-mermaid-viewport, .bsb-mermaid-card, .zhf-mmd, .zhf-mmd-src, .zhf-folio, .bsb-folio, .bsb-folio-frame, .bsb-folio-toc, pre");
+      if (!trap || trap === md) return;
+      const xHost = trap.classList.contains("bsb-mermaid-card")
+        ? (trap.querySelector(".bsb-mermaid-viewport") || trap)
+        : trap;
+      const wantX = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY);
+      const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+      const canX = xHost.scrollWidth - xHost.clientWidth > 4;
+      if (wantX && canX) {
+        const atLeft = xHost.scrollLeft <= 0;
+        const atRight = xHost.scrollLeft + xHost.clientWidth >= xHost.scrollWidth - 2;
+        if ((dx < 0 && !atLeft) || (dx > 0 && !atRight)) {
+          xHost.scrollLeft += dx;
+          event.preventDefault();
+          return;
+        }
+        if (event.shiftKey) {
+          event.preventDefault();
+          return;
+        }
+      }
+      const canY = trap.scrollHeight - trap.clientHeight > 4;
+      const atTop = trap.scrollTop <= 0;
+      const atBot = trap.scrollTop + trap.clientHeight >= trap.scrollHeight - 2;
+      if (canY && ((event.deltaY < 0 && !atTop) || (event.deltaY > 0 && !atBot))) return;
+      md.scrollTop += event.deltaY;
+      event.preventDefault();
+    }, { passive: false, capture: true });
+  }
+
   function zhfAfterBoot() {
-    GM_addStyle(`.${ZHF_BTN}{margin-left:10px;border:0;background:none;color:#a99df7;cursor:pointer;font-size:14px;font-weight:650}.${ZHF_BTN}:hover{color:#c4b5fd}`);
+    if (state.ui && Number(state.ui.noteFont) === 17) {
+      state.ui.noteFont = 14;
+      if (typeof applyPanelGeometry === "function") applyPanelGeometry();
+      if (typeof saveUiGeom === "function") saveUiGeom();
+    }
+    if (Number(state.preprocessConcurrency) === 6) {
+      state.preprocessConcurrency = 10;
+      if (typeof saveBoundedNumberSetting === "function") {
+        saveBoundedNumberSetting(PREPROCESS_CONCURRENCY_STORE_KEY, 10, 10, 1, 10);
+      }
+    }
+    zhfWrapQuietUi();
+    zhfWrapFlowDrawerScroll();
+    zhfCatalogInit();
+    zhfPinItemId(zhfResolveItemId() || zhfStripPage(lastRouteVideoKey));
+    const root = typeof ensurePanel === "function" ? ensurePanel() : document.getElementById(PANEL_ID);
+    GM_addStyle(`
+      .${ZHF_BTN}{margin-left:10px;border:0;background:none;color:#a99df7;cursor:pointer;font-size:14px;font-weight:650}
+      .${ZHF_BTN}:hover{color:#c4b5fd}
+      #${PANEL_ID} .zhf-panes{flex:1;min-height:0;overflow:auto}
+      #${PANEL_ID} .zhf-pane{display:none;padding:8px 4px 40px}
+      #${PANEL_ID} .zhf-pane.is-active{display:block}
+      #${PANEL_ID} .zhf-stream{margin:0;white-space:pre-wrap;word-break:break-word;font:inherit;line-height:1.65;background:transparent;border:0;color:inherit}
+      #${PANEL_ID} .zhf-doc-title{margin:0 0 .8em;font-size:1.35em;line-height:1.3}
+      #${PANEL_ID} .zhf-section{margin:0 0 1.6em}
+      #${PANEL_ID} .zhf-section h2{margin:0 0 .55em;font-size:1.08em}
+      #${PANEL_ID} .zhf-prose{margin:0 0 .75em;white-space:pre-wrap;color:var(--ctp-subtext1)}
+      #${PANEL_ID} .zhf-mmd-bar{display:flex;justify-content:flex-end;margin:0 0 8px}
+      #${PANEL_ID} .zhf-mmd-src{margin:0;padding:12px 14px;border-radius:10px;overflow:auto;background:var(--ctp-crust);white-space:pre-wrap;font-size:12px;line-height:1.5}
+      #${PANEL_ID} .zhf-mmd-err{margin:8px 0 0;color:var(--ctp-peach);font-size:12px}
+      #${PANEL_ID} .zhf-mmd-svg svg{max-width:100%;height:auto}
+      #${PANEL_ID} .zhf-folio{max-width:40rem;margin:0 auto;line-height:1.72}
+      #${PANEL_ID} .zhf-folio h1{margin:0 0 .5em;font-size:1.6em}
+      #${PANEL_ID} .zhf-folio h2{margin:1.2em 0 .5em;font-size:1.15em}
+      #${PANEL_ID} .zhf-folio p{margin:0 0 .85em}
+      #${PANEL_ID} .zhf-folio aside{margin:1em 0;padding:.7em 1em;border-left:2px solid var(--ctp-lavender);border-radius:0 10px 10px 0;background:color-mix(in srgb,var(--ctp-surface0) 42%,transparent)}
+      #${PANEL_ID} .zhf-pane:has(.bsb-folio-shell){padding:0 0 28px}
+      #${PANEL_ID} .zhf-pane .bsb-folio-shell{width:100%}
+      #${PANEL_ID} .zhf-pane .bsb-toc{margin:0 8px 12px}
+      #${PANEL_ID} .bsb-ai-md{display:block!important}
+      #${PANEL_ID} .zhf-panes{overflow:visible!important;flex:none!important;min-height:0}
+      #${PANEL_ID} .zhf-pane{overflow:visible}
+      #${PANEL_ID} .bsb-mermaid-viewport{max-height:none!important;overflow-x:auto!important;overflow-y:visible!important;overscroll-behavior:auto!important}
+      #${PANEL_ID} .zhf-mmd-src{overflow:visible!important;max-height:none}
+      #zhf-catalog-rail{position:fixed;right:12px;top:88px;z-index:99980;width:280px;max-height:min(70vh,640px);display:flex;flex-direction:column;background:#1e1e2ee6;color:#cdd6f4;border:1px solid #45475a;border-radius:14px;box-shadow:0 12px 40px #11111b73;font:12px/1.45 Inter,"PingFang SC","Microsoft YaHei",sans-serif;backdrop-filter:blur(10px)}
+      #zhf-catalog-rail.is-collapsed{width:auto;max-height:none}
+      #zhf-catalog-rail.is-collapsed .zhf-rail-body{display:none}
+      #zhf-catalog-rail .zhf-rail-toggle{border:0;background:#313244;color:#cdd6f4;padding:8px 12px;border-radius:14px 14px 0 0;cursor:pointer;font-weight:650}
+      #zhf-catalog-rail.is-collapsed .zhf-rail-toggle{border-radius:999px}
+      #zhf-catalog-rail .zhf-rail-body{overflow:auto;padding:8px 10px 10px}
+      #zhf-catalog-rail .zhf-rail-head{margin:0 0 8px}
+      #zhf-catalog-rail .zhf-rail-head strong{display:block;font-size:13px}
+      #zhf-catalog-rail .zhf-rail-head span{color:#a6adc8;font-size:11px}
+      #zhf-catalog-rail .zhf-rail-list{list-style:none;margin:0;padding:0}
+      #zhf-catalog-rail .zhf-rail-item{display:grid;grid-template-columns:1fr auto;grid-template-rows:auto auto;gap:4px 8px;padding:8px 6px;border-top:1px solid #313244}
+      #zhf-catalog-rail .zhf-rail-item.is-active{background:#31324480;border-radius:8px}
+      #zhf-catalog-rail .zhf-rail-title{grid-column:1/-1;border:0;background:none;color:#cdd6f4;text-align:left;cursor:pointer;font-weight:650;padding:0}
+      #zhf-catalog-rail .zhf-rail-title:hover{color:#cba6f7}
+      #zhf-catalog-rail .zhf-rail-meta{color:#a6adc8;font-size:11px}
+      #zhf-catalog-rail .zhf-rail-show{border:0;background:#313244;color:#cdd6f4;border-radius:999px;padding:4px 10px;cursor:pointer;font-size:12px;font-weight:650}
+      #zhf-catalog-rail .zhf-rail-show:hover{background:#45475a;color:#cba6f7}
+      #zhf-catalog-rail .zhf-rail-show.is-on{background:#a6e3a1;color:#11111b;font-weight:800;box-shadow:0 0 0 2px #94e2d5}
+      #zhf-catalog-rail .zhf-rail-empty{padding:10px 4px;color:#a6adc8}
+      #zhf-catalog-rail .zhf-rail-foot{margin-top:8px;color:#7f849c;font-size:11px}
+      .zhf-card-flash{outline:2px solid #cba6f7;outline-offset:4px;border-radius:8px}
+    `);
+    if (root && !root.dataset.zhfModelAutosave) {
+      root.dataset.zhfModelAutosave = "1";
+      const persistLlm = (typeof debounce === "function" ? debounce : (fn) => fn)(() => {
+        try {
+          saveAiProfilesFromForm();
+        } catch (error) {
+          console.warn("[zhihuan] autosave llm", error);
+        }
+      }, 240);
+      root.addEventListener("input", (event) => {
+        if (event.isComposing) return;
+        if (event.target?.closest?.("[data-ai-field]")) persistLlm();
+      });
+      root.addEventListener("compositionend", (event) => {
+        if (event.target?.closest?.("[data-ai-field]")) persistLlm();
+      });
+      root.addEventListener("change", (event) => {
+        if (event.target?.closest?.("[data-ai-field]")) persistLlm();
+      });
+    }
+    document.addEventListener("click", (event) => {
+      const retry = event.target?.closest?.("[data-zhf-mmd-retry]");
+      if (!retry) return;
+      const pane = retry.closest("[data-zhf-pane]");
+      if (!pane || !document.getElementById(PANEL_ID)?.contains(pane)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const run = state.aiRuns.get(pane.dataset.zhfRun) || (typeof getActiveAiRun === "function" ? getActiveAiRun() : null);
+      pane.dataset.hydrated = "0";
+      void zhfHydrateMermaidPane(pane, run);
+    }, true);
     zhfScanButtons();
     new MutationObserver(zhfScanButtons).observe(document.documentElement, { childList: true, subtree: true });
+    zhfBindPostprocessWheel();
+    zhfWatchDiscover();
     setTimeout(() => { void zhfResumePeopleCrawl(); }, 900);
   }

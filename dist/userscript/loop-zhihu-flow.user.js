@@ -1,12 +1,11 @@
 // ==UserScript==
 // @name         知环 (loop-zhihu-flow)
-// @namespace    loop-zhihu-flow
-// @version      6.9.3
-// @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.9.3 Studio Shell / AI 工作台 / Knowledge / Prompt+LLM / 快捷键；采集改为知乎 DOM（回答·文章·想法·主页全收）。
+// @namespace    https://github.com/xiaoqianran/loop-zhihu-flow
+// @version      6.9.18
+// @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.9.3 Studio Shell / AI / Knowledge；采集改为知乎 DOM（回答·文章·想法·主页全收）。
 // @author       loop-zhihu-flow
 // @match        https://www.zhihu.com/*
 // @match        https://zhuanlan.zhihu.com/*
-// @icon         https://static.zhihu.com/static/favicon.ico
 // @connect      *
 // @connect      cdn.jsdelivr.net
 // @grant        unsafeWindow
@@ -22,7 +21,2512 @@
 // @license      MIT
 // ==/UserScript==
 
+// SubBatch Monorepo runtime bootstrap (6.9.18)
+// Build mode: compat — includes maintained full-feature behavior body
+var SubBatch = (function(exports) {
+  "use strict";
+  const SHORTCUT_COMMANDS = [
+    {
+      id: "toggle-panel",
+      label: "召唤 / 隐藏面板",
+      defaultChord: "Ctrl+KeyB"
+    },
+    {
+      id: "open-processed",
+      label: "AI 处理字幕",
+      defaultChord: "Ctrl+Alt+Digit1"
+    },
+    {
+      id: "open-postprocess",
+      label: "后处理结果",
+      defaultChord: "Ctrl+Alt+Digit2"
+    },
+    {
+      id: "toggle-dock",
+      label: "悬浮 / 靠边",
+      defaultChord: "Ctrl+Alt+KeyD"
+    }
+  ];
+  function shortcutChordFromEvent(event) {
+    const code = String(event.code || "");
+    if (!code || /^(Control|Shift|Alt|Meta)(Left|Right)?$/.test(code)) return "";
+    const parts = [];
+    if (event.ctrlKey) parts.push("Ctrl");
+    if (event.altKey) parts.push("Alt");
+    if (event.shiftKey) parts.push("Shift");
+    if (event.metaKey) parts.push("Meta");
+    parts.push(code);
+    return parts.join("+");
+  }
+  function shortcutKeyLabel(code) {
+    const value = String(code || "");
+    if (/^Key[A-Z]$/.test(value)) return value.slice(3);
+    if (/^Digit[0-9]$/.test(value)) return value.slice(5);
+    if (/^Numpad[0-9]$/.test(value)) return `Num ${value.slice(6)}`;
+    const labels = {
+      Space: "Space",
+      Enter: "Enter",
+      Tab: "Tab",
+      Escape: "Esc",
+      Backspace: "Backspace",
+      Delete: "Delete",
+      ArrowUp: "↑",
+      ArrowDown: "↓",
+      ArrowLeft: "←",
+      ArrowRight: "→",
+      Minus: "-",
+      Equal: "=",
+      BracketLeft: "[",
+      BracketRight: "]",
+      Semicolon: ";",
+      Quote: "'",
+      Comma: ",",
+      Period: ".",
+      Slash: "/",
+      Backslash: "\\",
+      Backquote: "`",
+      Home: "Home",
+      End: "End",
+      PageUp: "PgUp",
+      PageDown: "PgDn",
+      Insert: "Insert"
+    };
+    if (labels[value]) return labels[value];
+    if (/^F\d{1,2}$/.test(value)) return value;
+    return value.replace(/^(Arrow|Numpad)/, "") || value;
+  }
+  function shortcutDisplayChord(chord) {
+    const parts = String(chord || "").split("+").filter(Boolean);
+    if (!parts.length) return "未绑定";
+    return parts.map(
+      (part) => ["Ctrl", "Alt", "Shift", "Meta"].includes(part) ? part : shortcutKeyLabel(part)
+    ).join(" + ");
+  }
+  function shortcutHasStrongModifier(chord) {
+    const parts = new Set(String(chord || "").split("+"));
+    return parts.has("Ctrl") || parts.has("Alt") || parts.has("Meta");
+  }
+  function shortcutEditableTarget(target) {
+    if (!target || typeof target.closest !== "function") return false;
+    return !!target.closest(
+      'input, textarea, select, [contenteditable="true"], [contenteditable="plaintext-only"]'
+    );
+  }
+  function shouldIgnoreShortcutEvent(event, options = {}) {
+    if (options.enabled === false) return true;
+    if (event.repeat || event.isComposing) return true;
+    if (event.getModifierState?.("AltGraph")) return true;
+    if (shortcutEditableTarget(event.target ?? null)) return true;
+    return false;
+  }
+  const MULTI_PART_TITLE_RE$2 = /^(.*)\s-\sP(\d+)【([\s\S]*)】\s*$/;
+  function cleanAuthor(author) {
+    const up = String(author || "").trim();
+    if (!up || up === "未知UP") return "";
+    return up;
+  }
+  function cleanParent(parent) {
+    return cleanAuthor(parent);
+  }
+  function buildUpFolderLabel(author, name) {
+    const up = cleanAuthor(author);
+    const n = String(name || "").trim() || "未命名";
+    if (!up) return n;
+    return `${up} ${n}`;
+  }
+  function buildCollectionShortUrl(mid, seasonId) {
+    const m = String(mid || "").trim();
+    const s = String(seasonId || "").trim();
+    if (!m || !s) return "";
+    return `space.bilibili.com/${m}/lists/${s}`;
+  }
+  function inferLibraryGroupType(item) {
+    const explicit = String(item?.groupType || "").trim();
+    if (explicit === "selection" || explicit === "collection" || explicit === "single") {
+      return explicit;
+    }
+    if (item?.collectionSid || item?.collectionName || item?.collectionShortUrl) {
+      return "collection";
+    }
+    const page = Math.max(1, Number(item?.page) || 1);
+    const title = String(item?.title || "");
+    if (page > 1 || item?.part || MULTI_PART_TITLE_RE$2.test(title)) return "selection";
+    return "single";
+  }
+  function resolveSpaceGroupKey(item) {
+    const mid = String(item?.spaceMid || "").trim();
+    if (mid) return `space:${mid}`;
+    const parent = cleanParent(item?.parentFolder);
+    if (parent) return `space:${parent}`;
+    return "";
+  }
+  function resolveLibraryGroupKey(item) {
+    if (item?.groupKey) return String(item.groupKey);
+    const kind = inferLibraryGroupType(item);
+    if (kind === "collection") {
+      const mid = item?.collectionMid;
+      const sid = item?.collectionSid;
+      if (mid && sid) return `collection:${mid}/${sid}`;
+      if (item?.collectionShortUrl) return `collection:${item.collectionShortUrl}`;
+    }
+    if (kind === "selection") {
+      const bvid2 = String(item?.bvid || "").trim();
+      if (bvid2) return `selection:${bvid2}`;
+    }
+    const bvid = String(item?.bvid || "unknown").trim();
+    const page = Math.max(1, Number(item?.page) || 1);
+    return `single:${bvid}:P${page}`;
+  }
+  const SPACE_LOOSE_VIDEOS_FOLDER = "视频";
+  function resolveSpaceLooseVideosKey(item) {
+    const mid = String(item?.spaceMid || "").trim();
+    if (mid) return `space-videos:${mid}`;
+    const parent = cleanParent(item?.parentFolder);
+    if (parent) return `space-videos:${parent}`;
+    return "space-videos:unknown";
+  }
+  function isSpaceLooseVideosKey(groupKey) {
+    return String(groupKey || "").startsWith("space-videos:");
+  }
+  function resolveLibraryFolderLabel(item) {
+    const existing = String(item?.groupFolder || "").trim();
+    const parent = cleanParent(item?.parentFolder);
+    if (existing && !/^未知UP\b/.test(existing)) {
+      if (parent && existing.startsWith(`${parent} `)) {
+        const leaf = existing.slice(parent.length + 1).trim();
+        if (leaf) return leaf;
+      }
+      return existing;
+    }
+    const kind = inferLibraryGroupType(item);
+    const author = item?.author;
+    if (kind === "collection") {
+      const name = String(item?.collectionName || "未命名合集").trim() || "未命名合集";
+      return parent ? name : buildUpFolderLabel(author, name);
+    }
+    if (kind === "selection") {
+      const title = String(item?.videoTitle || "").trim() || String(item?.title || "").replace(/\s-\sP\d+【[\s\S]*】\s*$/, "").trim() || item?.bvid || "未命名视频";
+      return parent ? title : buildUpFolderLabel(author, title);
+    }
+    if (parent) {
+      if (existing && !/^未知UP\b/.test(existing) && existing !== parent) {
+        if (existing.startsWith(`${parent} `)) {
+          const leaf = existing.slice(parent.length + 1).trim();
+          if (leaf) return leaf;
+        } else {
+          return existing;
+        }
+      }
+      return SPACE_LOOSE_VIDEOS_FOLDER;
+    }
+    return buildUpFolderLabel(author, item?.title || item?.bvid || "未命名视频");
+  }
+  function resolveFolderSegments(item) {
+    const parent = cleanParent(item?.parentFolder);
+    const kind = inferLibraryGroupType(item);
+    if (parent) {
+      if (kind === "collection") {
+        const name = String(item?.collectionName || "").trim() || String(item?.groupFolder || "").trim() || "未命名合集";
+        const leaf2 = name.startsWith(`${parent} `) ? name.slice(parent.length + 1).trim() || name : name;
+        return [parent, leaf2 || "未命名合集"];
+      }
+      if (kind === "selection") {
+        const title = String(item?.videoTitle || "").trim() || String(item?.groupFolder || "").trim() || String(item?.title || "").replace(/\s-\sP\d+【[\s\S]*】\s*$/, "").trim() || item?.bvid || "未命名视频";
+        const leaf2 = title.startsWith(`${parent} `) ? title.slice(parent.length + 1).trim() || title : title;
+        return [parent, leaf2 || "未命名视频"];
+      }
+      const loose = String(item?.groupFolder || "").trim() || SPACE_LOOSE_VIDEOS_FOLDER;
+      const leaf = loose.startsWith(`${parent} `) ? loose.slice(parent.length + 1).trim() || SPACE_LOOSE_VIDEOS_FOLDER : loose;
+      return [parent, leaf || SPACE_LOOSE_VIDEOS_FOLDER];
+    }
+    const label = resolveLibraryFolderLabel(item);
+    return label ? [label] : [];
+  }
+  function bvidMultiPageKeys(entries) {
+    const counts = /* @__PURE__ */ new Map();
+    for (const entry of entries) {
+      const bvid = String(entry.item?.bvid || "").trim();
+      if (!bvid) continue;
+      counts.set(bvid, (counts.get(bvid) || 0) + 1);
+    }
+    const multi = /* @__PURE__ */ new Set();
+    for (const [bvid, n] of counts) {
+      if (n > 1) multi.add(bvid);
+    }
+    return multi;
+  }
+  function collectionIdentityKey(item) {
+    if (!item) return "";
+    if (item.groupKey && String(item.groupKey).startsWith("collection:")) {
+      return String(item.groupKey);
+    }
+    const mid = item.collectionMid;
+    const sid = item.collectionSid;
+    if (mid && sid) return `collection:${mid}/${sid}`;
+    if (item.collectionShortUrl) return `collection:${item.collectionShortUrl}`;
+    const name = String(item.collectionName || "").trim();
+    if (name) {
+      const author = String(item.author || "").trim();
+      return `collection:name:${author}|${name}`;
+    }
+    return "";
+  }
+  function collectionFolderKeys(entries) {
+    const keys = /* @__PURE__ */ new Set();
+    for (const entry of entries) {
+      const item = entry.item;
+      const kind = inferLibraryGroupType(item);
+      const id = collectionIdentityKey(item);
+      if (id && (kind === "collection" || item?.collectionSid || item?.collectionName || item?.collectionShortUrl)) {
+        keys.add(id);
+      }
+    }
+    const counts = /* @__PURE__ */ new Map();
+    for (const entry of entries) {
+      const id = collectionIdentityKey(entry.item);
+      if (!id) continue;
+      counts.set(id, (counts.get(id) || 0) + 1);
+    }
+    for (const [id, n] of counts) {
+      if (n > 1) keys.add(id);
+    }
+    return keys;
+  }
+  function effectiveGroupType(item, multiBvids, collectionKeys) {
+    const kind = inferLibraryGroupType(item);
+    if (kind === "collection") return "collection";
+    if (kind === "selection") return "selection";
+    const colId = collectionIdentityKey(item);
+    if (colId && collectionKeys.has(colId)) return "collection";
+    const bvid = String(item?.bvid || "").trim();
+    if (bvid && multiBvids.has(bvid)) return "selection";
+    return "single";
+  }
+  function effectiveGroupKey(item, multiBvids, collectionKeys) {
+    if (item?.groupKey) return String(item.groupKey);
+    const kind = effectiveGroupType(item, multiBvids, collectionKeys);
+    if (kind === "collection") {
+      const id = collectionIdentityKey(item);
+      if (id) return id;
+    }
+    if (kind === "selection") {
+      const bvid = String(item?.bvid || "").trim();
+      if (bvid) return `selection:${bvid}`;
+    }
+    return resolveLibraryGroupKey(item);
+  }
+  function folderCheckState(selectedCount, total) {
+    if (selectedCount === 0) return "none";
+    if (selectedCount === total) return "all";
+    return "partial";
+  }
+  function isFolderedEntry(item, multiBvids, collectionKeys) {
+    const kind = effectiveGroupType(item, multiBvids, collectionKeys);
+    if (kind !== "single") return true;
+    if (isSpaceLooseVideosKey(item?.groupKey)) return true;
+    if (cleanParent(item?.parentFolder) && String(item?.groupFolder || "").trim() === SPACE_LOOSE_VIDEOS_FOLDER) {
+      return true;
+    }
+    return false;
+  }
+  function leafFolderKey(item, multiBvids, collectionKeys) {
+    if (isSpaceLooseVideosKey(item?.groupKey)) return String(item.groupKey);
+    if (cleanParent(item?.parentFolder) && String(item?.groupFolder || "").trim() === SPACE_LOOSE_VIDEOS_FOLDER && effectiveGroupType(item, multiBvids, collectionKeys) === "single") {
+      return resolveSpaceLooseVideosKey(item);
+    }
+    return effectiveGroupKey(item, multiBvids, collectionKeys);
+  }
+  function buildLeafRenderNodes(entries, collapsedMap, depth) {
+    const multiBvids = bvidMultiPageKeys(entries);
+    const collectionKeys = collectionFolderKeys(entries);
+    const folderBuckets = /* @__PURE__ */ new Map();
+    for (const entry of entries) {
+      if (!isFolderedEntry(entry.item, multiBvids, collectionKeys)) continue;
+      const key = leafFolderKey(entry.item, multiBvids, collectionKeys);
+      if (!folderBuckets.has(key)) folderBuckets.set(key, []);
+      folderBuckets.get(key).push(entry);
+    }
+    const nodes = [];
+    const emittedFolders = /* @__PURE__ */ new Set();
+    for (const entry of entries) {
+      if (!isFolderedEntry(entry.item, multiBvids, collectionKeys)) {
+        nodes.push({ type: "item", entry, depth });
+        continue;
+      }
+      const key = leafFolderKey(entry.item, multiBvids, collectionKeys);
+      if (emittedFolders.has(key)) continue;
+      emittedFolders.add(key);
+      const children = folderBuckets.get(key) || [entry];
+      const selectedCount = children.filter((c) => c.item.selected).length;
+      const total = children.length;
+      const labeled = children.map((c) => c.item).find((it) => it.groupFolder && !/^未知UP\b/.test(String(it.groupFolder))) || children.map((c) => c.item).find((it) => String(it.author || "").trim() && it.author !== "未知UP") || children[0]?.item;
+      const kind = effectiveGroupType(labeled, multiBvids, collectionKeys);
+      nodes.push({
+        type: "folder",
+        groupKey: key,
+        groupType: kind,
+        folderLabel: resolveLibraryFolderLabel(labeled),
+        collapsed: !!collapsedMap[key],
+        selectedCount,
+        total,
+        checkState: folderCheckState(selectedCount, total),
+        children,
+        depth
+      });
+    }
+    return nodes;
+  }
+  function buildLibraryRenderNodes(entries, collapsedMap = {}) {
+    const collapsed = collapsedMap || {};
+    const spaceBuckets = /* @__PURE__ */ new Map();
+    const flatEntries = [];
+    for (const entry of entries) {
+      const spaceKey = resolveSpaceGroupKey(entry.item);
+      const parent = cleanParent(entry.item?.parentFolder);
+      if (spaceKey && parent) {
+        if (!spaceBuckets.has(spaceKey)) {
+          spaceBuckets.set(spaceKey, { label: parent, entries: [] });
+        }
+        const bucket = spaceBuckets.get(spaceKey);
+        if (parent && parent !== "未知UP") bucket.label = parent;
+        bucket.entries.push(entry);
+      } else {
+        flatEntries.push(entry);
+      }
+    }
+    const spaceNodeByKey = /* @__PURE__ */ new Map();
+    for (const [spaceKey, bucket] of spaceBuckets) {
+      const nested = buildLeafRenderNodes(bucket.entries, collapsed, 1);
+      const selectedCount = bucket.entries.filter((c) => c.item.selected).length;
+      const total = bucket.entries.length;
+      spaceNodeByKey.set(spaceKey, {
+        type: "folder",
+        groupKey: spaceKey,
+        groupType: "space",
+        folderLabel: bucket.label,
+        collapsed: !!collapsed[spaceKey],
+        selectedCount,
+        total,
+        checkState: folderCheckState(selectedCount, total),
+        children: bucket.entries,
+        nodes: nested,
+        depth: 0
+      });
+    }
+    const flatNodes = buildLeafRenderNodes(flatEntries, collapsed, 0);
+    const nodes = [];
+    const emittedSpace = /* @__PURE__ */ new Set();
+    const emittedFlatKeys = /* @__PURE__ */ new Set();
+    const flatNodeKey = (node) => {
+      if (node.type === "item") return `item:${node.entry.index}`;
+      return `folder:${node.groupKey}`;
+    };
+    const flatOwnerByIndex = /* @__PURE__ */ new Map();
+    for (const node of flatNodes) {
+      if (node.type === "item") {
+        flatOwnerByIndex.set(node.entry.index, node);
+      } else {
+        for (const child of node.children) {
+          flatOwnerByIndex.set(child.index, node);
+        }
+      }
+    }
+    for (const entry of entries) {
+      const spaceKey = resolveSpaceGroupKey(entry.item);
+      if (spaceKey && cleanParent(entry.item?.parentFolder)) {
+        if (emittedSpace.has(spaceKey)) continue;
+        emittedSpace.add(spaceKey);
+        const spaceNode = spaceNodeByKey.get(spaceKey);
+        if (spaceNode) nodes.push(spaceNode);
+        continue;
+      }
+      const owner = flatOwnerByIndex.get(entry.index);
+      if (!owner) continue;
+      const k = flatNodeKey(owner);
+      if (emittedFlatKeys.has(k)) continue;
+      emittedFlatKeys.add(k);
+      nodes.push(owner);
+    }
+    return nodes;
+  }
+  function setGroupSelection(items, groupKey, selected) {
+    const key = String(groupKey || "").trim();
+    if (!key) return;
+    if (key.startsWith("space:") && !key.startsWith("space-videos:")) {
+      for (const item of items) {
+        if (resolveSpaceGroupKey(item) === key) item.selected = selected;
+      }
+      return;
+    }
+    if (isSpaceLooseVideosKey(key)) {
+      for (const item of items) {
+        if (String(item.groupKey || "") === key || resolveSpaceLooseVideosKey(item) === key) {
+          const kind = inferLibraryGroupType(item);
+          if (kind === "collection" || kind === "selection") continue;
+          if (item.collectionSid || item.collectionName) continue;
+          item.selected = selected;
+        }
+      }
+      return;
+    }
+    for (const item of items) {
+      if (resolveLibraryGroupKey(item) === key) item.selected = selected;
+      if (key.startsWith("selection:")) {
+        const bvid = key.slice("selection:".length);
+        if (bvid && String(item.bvid || "").trim() === bvid) {
+          item.selected = selected;
+        }
+      }
+    }
+  }
+  const SUBTITLE_EXPORT_ROOT = "loop-bilibili-subbatch";
+  const SUBTITLE_EXPORT_INDEX_NAME = "index.md";
+  const MULTI_PART_TITLE_RE$1 = /^(.*)\s-\sP(\d+)【([\s\S]*)】\s*$/;
+  function buildVideoShortUrl(bvid) {
+    const id = String(bvid || "").trim();
+    if (!id) return "";
+    const normalized = /^bv/i.test(id) ? `BV${id.slice(2)}` : id;
+    return `www.bilibili.com/video/${normalized}`;
+  }
+  function videoIndexKey(bvid) {
+    const id = String(bvid || "").trim();
+    if (!id) return "";
+    return /^bv/i.test(id) ? `BV${id.slice(2)}` : id;
+  }
+  function safePathSegment(name, maxLen = 120) {
+    const cleaned = String(name || "untitled").replace(/\|/g, "｜").replace(/\./g, "·").replace(/[\\/:*?"<>]+/g, "_").replace(/[？?！!]+/g, "＿").replace(/\s+/g, " ").trim().replace(/^\.+/, "").replace(/[.\s]+$/g, "").slice(0, Math.max(1, maxLen)).replace(/[.\s]+$/g, "");
+    return cleaned || "untitled";
+  }
+  function joinFileName(stem, ext) {
+    const cleanExt = String(ext || "txt").replace(/^\./, "").trim().toLowerCase() || "txt";
+    let base = safePathSegment(stem, 160);
+    base = base.replace(new RegExp(`[·._-]+${cleanExt}$`, "i"), "");
+    if (!base) base = "untitled";
+    return `${base}.${cleanExt}`;
+  }
+  function resolveSeriesTitle(item) {
+    if (item?.videoTitle) return String(item.videoTitle).trim();
+    const title = String(item?.title || "").trim();
+    const multi = title.match(MULTI_PART_TITLE_RE$1);
+    if (multi?.[1]?.trim()) return multi[1].trim();
+    const cut = title.search(/\s-\sP\d+【/);
+    if (cut > 0) return title.slice(0, cut).trim();
+    if (title) return title;
+    return String(item?.bvid || "untitled").trim() || "untitled";
+  }
+  function resolvePartLabel(item) {
+    const explicit = String(item?.part || "").trim();
+    if (explicit) return explicit;
+    const page = Math.max(1, Number(item?.page) || 1);
+    const fromPages = item?.pages?.[page - 1];
+    const pagePart = String(fromPages?.part || "").trim();
+    if (pagePart) return pagePart;
+    const title = String(item?.title || "").trim();
+    const multi = title.match(MULTI_PART_TITLE_RE$1);
+    if (multi?.[3] != null) return String(multi[3]).trim();
+    return "";
+  }
+  function resolveSubtitleFileStem(item) {
+    const kind = inferLibraryGroupType(item);
+    if (kind === "collection") {
+      const title = String(item?.title || "").trim();
+      if (title) return title;
+      return String(item?.bvid || "video").trim() || "video";
+    }
+    const parent = String(item?.parentFolder || "").trim();
+    if (kind === "single" && parent && parent !== "未知UP") {
+      const title = String(item?.title || "").trim();
+      if (title) return title;
+      return String(item?.bvid || "video").trim() || "video";
+    }
+    const page = Math.max(1, Number(item?.page) || 1);
+    const part = resolvePartLabel(item);
+    return part ? `P${page}${part}` : `P${page}`;
+  }
+  function resolveExportFolderName(item) {
+    const raw = resolveFolderSegments(item);
+    if (raw.length > 1) return raw.join(" / ");
+    if (raw.length === 1) return raw[0];
+    const folder = String(item?.groupFolder || "").trim();
+    if (folder && !/^未知UP\b/.test(folder)) return folder;
+    return resolveLibraryFolderLabel(item);
+  }
+  function resolveExportFolderSegments(item) {
+    const raw = resolveFolderSegments(item);
+    return raw.map((s) => safePathSegment(s)).filter(Boolean);
+  }
+  function buildSubtitleExportRelativePath(item, ext) {
+    const segments = resolveExportFolderSegments(item);
+    const fileName = joinFileName(resolveSubtitleFileStem(item), ext);
+    if (!segments.length) return `${SUBTITLE_EXPORT_ROOT}/${fileName}`;
+    return `${SUBTITLE_EXPORT_ROOT}/${segments.join("/")}/${fileName}`;
+  }
+  function buildSubtitleExportIndexPath() {
+    return `${SUBTITLE_EXPORT_ROOT}/${SUBTITLE_EXPORT_INDEX_NAME}`;
+  }
+  function collectionIndexKey(shortUrl) {
+    return `collection:${String(shortUrl || "").trim()}`;
+  }
+  function parseExportIndexMd(content) {
+    const map = {};
+    for (const rawLine of String(content || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const col = line.match(
+        /^(.+?)\s+(space\.bilibili\.com\/\d+\/lists\/\d+)\s+(.+)$/i
+      );
+      if (col) {
+        const author = col[1].trim();
+        const shortUrl = col[2].trim();
+        const name = col[3].trim();
+        map[collectionIndexKey(shortUrl)] = {
+          kind: "collection",
+          author,
+          shortUrl,
+          name
+        };
+        continue;
+      }
+      const vid = line.match(
+        /^(?:(.+?)\s+)?((?:www\.)?bilibili\.com\/video\/(BV[\w]+))\s+(.+)$/i
+      );
+      if (vid) {
+        const author = String(vid[1] || "").trim();
+        const bare = String(vid[2] || "").replace(/^https?:\/\//i, "");
+        const short = bare.startsWith("www.") ? bare : bare.toLowerCase().startsWith("bilibili.com") ? `www.${bare}` : bare;
+        const bvid = videoIndexKey(vid[3]);
+        const name = vid[4].trim();
+        map[bvid] = {
+          kind: "video",
+          author,
+          shortUrl: short || buildVideoShortUrl(bvid),
+          bvid,
+          name
+        };
+        continue;
+      }
+      const m = line.match(/^(BV[\w]+)\s+(.+)$/i);
+      if (!m) continue;
+      const normalized = videoIndexKey(m[1]);
+      const legacyName = m[2].trim();
+      map[normalized] = {
+        kind: "video",
+        author: "",
+        shortUrl: buildVideoShortUrl(normalized),
+        bvid: normalized,
+        name: legacyName
+      };
+    }
+    return map;
+  }
+  function upsertVideoExportIndex(map, author, bvid, videoTitle) {
+    const next = { ...map || {} };
+    const id = videoIndexKey(bvid);
+    if (!id) return next;
+    const up = String(author || "").trim();
+    const name = String(videoTitle || "").trim() || id;
+    const shortUrl = buildVideoShortUrl(id);
+    next[id] = {
+      kind: "video",
+      author: up,
+      shortUrl,
+      bvid: id,
+      name
+    };
+    return next;
+  }
+  function upsertExportIndexMap(map, bvid, seriesTitle, author) {
+    return upsertVideoExportIndex(map, author, bvid, seriesTitle);
+  }
+  function upsertCollectionExportIndex(map, author, shortUrl, collectionName) {
+    const next = { ...map || {} };
+    const url = String(shortUrl || "").trim();
+    if (!url) return next;
+    const up = String(author || "").trim();
+    const name = String(collectionName || "").trim() || "未命名合集";
+    next[collectionIndexKey(url)] = {
+      kind: "collection",
+      author: up,
+      shortUrl: url,
+      name
+    };
+    return next;
+  }
+  function renderExportIndexMd(map) {
+    const videoLines = [];
+    const colLines = [];
+    for (const [key, value] of Object.entries(map || {})) {
+      if (!value) continue;
+      if (typeof value === "string") {
+        const bvid = videoIndexKey(key);
+        const shortUrl = buildVideoShortUrl(bvid);
+        if (bvid && value) videoLines.push(`${shortUrl} ${value}`);
+        continue;
+      }
+      if (value.kind === "video" && value.bvid && value.name) {
+        const shortUrl = value.shortUrl || buildVideoShortUrl(value.bvid);
+        const up = String(value.author || "").trim();
+        videoLines.push(up ? `${up} ${shortUrl} ${value.name}` : `${shortUrl} ${value.name}`);
+        continue;
+      }
+      if (value.kind === "collection" && value.shortUrl && value.name) {
+        const up = String(value.author || "").trim();
+        colLines.push(up ? `${up} ${value.shortUrl} ${value.name}` : `${value.shortUrl} ${value.name}`);
+      }
+    }
+    videoLines.sort((a, b) => a.localeCompare(b, "en"));
+    colLines.sort((a, b) => a.localeCompare(b, "zh"));
+    const lines = [...videoLines, ...colLines];
+    if (!lines.length) return "";
+    return `${lines.join("\n")}
+`;
+  }
+  function normalizeExportItem(item, peers = []) {
+    const base = { ...item || {} };
+    const list = peers || [];
+    const key = String(base.groupKey || "");
+    const sameGroup = key ? list.filter((p) => String(p?.groupKey || "") === key) : list.filter((p) => String(p?.bvid || "") === String(base.bvid || "") && base.bvid);
+    const peerAuthor = sameGroup.map((p) => String(p?.author || "").trim()).find((a) => a && a !== "未知UP");
+    const author = String(base.author || "").trim() && base.author !== "未知UP" ? String(base.author).trim() : peerAuthor || String(base.author || "").trim();
+    if (author) base.author = author;
+    if (!String(base.parentFolder || "").trim() || base.parentFolder === "未知UP") {
+      const peerParent = sameGroup.map((p) => String(p?.parentFolder || "").trim()).find((p) => p && p !== "未知UP");
+      if (peerParent) base.parentFolder = peerParent;
+    }
+    if (base.spaceMid == null || base.spaceMid === "") {
+      const peerMid = sameGroup.map((p) => p?.spaceMid).find((m) => m != null && m !== "");
+      if (peerMid != null && peerMid !== "") base.spaceMid = peerMid;
+    }
+    const peerFolder = sameGroup.map((p) => String(p?.groupFolder || "").trim()).find((f) => f && !/^未知UP\b/.test(f));
+    if (peerFolder) base.groupFolder = peerFolder;
+    else if (!base.groupFolder || /^未知UP\b/.test(String(base.groupFolder))) {
+      base.groupFolder = resolveLibraryFolderLabel(base);
+    }
+    return base;
+  }
+  function resolveIndexVideoTitle(item) {
+    const videoTitle = String(item?.videoTitle || "").trim();
+    if (videoTitle) return videoTitle;
+    return resolveSeriesTitle(item);
+  }
+  function upsertIndexForExportItem(map, item) {
+    const normalized = normalizeExportItem(item, item ? [item] : []);
+    const kind = inferLibraryGroupType(normalized);
+    if (kind === "collection") {
+      const shortUrl = normalized.collectionShortUrl || buildCollectionShortUrl(normalized.collectionMid, normalized.collectionSid);
+      return upsertCollectionExportIndex(
+        map,
+        normalized.author,
+        shortUrl,
+        normalized.collectionName || resolveSeriesTitle(normalized)
+      );
+    }
+    return upsertVideoExportIndex(
+      map,
+      normalized.author,
+      normalized.bvid,
+      resolveIndexVideoTitle(normalized)
+    );
+  }
+  function describeSubtitleExport(item, ext = "txt") {
+    const normalized = normalizeExportItem(item, item ? [item] : []);
+    const seriesTitle = resolveExportFolderName(normalized);
+    const fileStem = resolveSubtitleFileStem(normalized);
+    const folderSegments = resolveExportFolderSegments(normalized);
+    return {
+      bvid: String(normalized.bvid || "").trim(),
+      seriesTitle,
+      fileStem,
+      folderSegment: folderSegments.join("/") || safePathSegment(seriesTitle),
+      folderSegments,
+      fileSegment: safePathSegment(fileStem, 160),
+      relativePath: buildSubtitleExportRelativePath(normalized, ext),
+      indexPath: buildSubtitleExportIndexPath(),
+      groupType: inferLibraryGroupType(normalized)
+    };
+  }
+  function parseKnowledgeOutput(raw) {
+    const source = String(raw || "");
+    const match = source.match(/<suggestions>([\s\S]*?)(?:<\/suggestions>|$)/i);
+    const answer = source.replace(/\n?<suggestions>[\s\S]*$/i, "").trim();
+    const suggestions = match ? (match[1] ?? "").split(/\r?\n/).map((item) => item.replace(/^\s*[-*\d.)]+\s*/, "").trim()).filter(Boolean).slice(0, 4) : [];
+    return { answer, suggestions };
+  }
+  function knowledgeBranchContext(parentNode, ancestors = []) {
+    if (!parentNode) return "（这是该锚点下的新分支）";
+    return [...ancestors, parentNode].slice(-6).map((node, index) => {
+      const answer = String(node.answer || "").trim().replace(/\s+/g, " ").slice(0, 1800);
+      return `${index + 1}. 问题：${node.question}
+   回答摘要：${answer || "（尚无回答）"}`;
+    }).join("\n");
+  }
+  const MULTI_PART_TITLE_RE = /^(.*)\s-\sP(\d+)【([\s\S]*)】\s*$/;
+  function cleanUpName(author) {
+    const up = String(author || "").trim();
+    if (!up || up === "未知UP") return "";
+    return up;
+  }
+  function inheritParentFolder(items, explicit) {
+    const fromMeta = cleanUpName(explicit);
+    if (fromMeta) return fromMeta;
+    for (const it of items) {
+      const p = cleanUpName(it?.parentFolder);
+      if (p) return p;
+    }
+    return "";
+  }
+  function resolveSeriesTitleLocal(item) {
+    if (item?.videoTitle) return String(item.videoTitle).trim();
+    const title = String(item?.title || "").trim();
+    const multi = title.match(MULTI_PART_TITLE_RE);
+    if (multi?.[1]?.trim()) return multi[1].trim();
+    const cut = title.search(/\s-\sP\d+【/);
+    if (cut > 0) return title.slice(0, cut).trim();
+    if (title) return title;
+    return String(item?.bvid || "untitled").trim() || "untitled";
+  }
+  function attachUserSpaceGroupMeta(items, meta = {}) {
+    const list = items || [];
+    const author = cleanUpName(meta.author) || cleanUpName(list.find((it) => cleanUpName(it?.author))?.author) || "";
+    const mid = String(meta.mid || "").trim();
+    if (!author && !mid) return list.map((it) => ({ ...it }));
+    const parentFolder = author || String(list[0]?.parentFolder || "").trim();
+    return list.map((it) => {
+      const itemAuthor = cleanUpName(it.author) || author;
+      return {
+        ...it,
+        author: itemAuthor || it.author,
+        parentFolder: parentFolder || it.parentFolder,
+        spaceMid: mid || it.spaceMid
+      };
+    });
+  }
+  function attachSpaceLooseVideosMeta(items) {
+    const list = items || [];
+    return list.map((it) => {
+      const parent = cleanUpName(it.parentFolder);
+      if (!parent) return { ...it };
+      const kind = inferLibraryGroupType(it);
+      if (kind === "collection" || kind === "selection") return { ...it };
+      if (it.collectionSid || it.collectionName || it.collectionShortUrl) return { ...it };
+      return {
+        ...it,
+        groupType: "single",
+        groupKey: resolveSpaceLooseVideosKey(it),
+        groupFolder: SPACE_LOOSE_VIDEOS_FOLDER
+      };
+    });
+  }
+  function attachSelectionGroupMeta(items, meta = {}) {
+    const list = items || [];
+    const author = String(meta.author || list[0]?.author || "").trim();
+    const videoTitle = String(meta.title || "").trim() || resolveSeriesTitleLocal(list[0]) || "";
+    const bvid = String(list[0]?.bvid || "").trim();
+    const groupKey = bvid ? `selection:${bvid}` : "selection:unknown";
+    const parentFolder = inheritParentFolder(list, meta.parentFolder);
+    const groupFolder = parentFolder ? videoTitle || "未命名视频" : buildUpFolderLabel(author, videoTitle);
+    return list.map((it) => ({
+      ...it,
+      author: String(it.author || "").trim() || author,
+      videoTitle,
+      groupType: "selection",
+      groupKey,
+      groupFolder,
+      parentFolder: parentFolder || it.parentFolder,
+      spaceMid: it.spaceMid
+    }));
+  }
+  function attachCollectionGroupMeta(items, meta = {}, ctx = {}) {
+    const list = items || [];
+    const mid = String(meta.mid || ctx.mid || "").trim();
+    const sid = String(meta.season_id || ctx.season_id || "").trim();
+    const shortUrl = buildCollectionShortUrl(mid, sid);
+    const collectionName = String(meta.name || meta.title || ctx.collectionTitleHint || "未命名合集").trim();
+    const author = String(meta.author || "").trim() || String(ctx.authorHint || "").trim() || String(list[0]?.author || "").trim() || "";
+    const groupKey = mid && sid ? `collection:${mid}/${sid}` : `collection:${shortUrl || collectionName}`;
+    const parentFolder = inheritParentFolder(list, meta.parentFolder || ctx.parentFolder);
+    const groupFolder = parentFolder ? collectionName || "未命名合集" : buildUpFolderLabel(author, collectionName);
+    return list.map((it) => ({
+      ...it,
+      author: String(it.author || "").trim() || author,
+      groupType: "collection",
+      groupKey,
+      groupFolder,
+      collectionName,
+      collectionMid: mid,
+      collectionSid: sid,
+      collectionShortUrl: shortUrl,
+      parentFolder: parentFolder || it.parentFolder,
+      spaceMid: it.spaceMid
+    }));
+  }
+  function applyUgcSeasonToItem(item, view) {
+    if (!item) return item;
+    if (!view?.ugc_season?.id) return item;
+    const season = view.ugc_season;
+    const mid = season.mid || view.owner?.mid;
+    const sid = season.id;
+    if (!mid || !sid) return item;
+    const author = String(item.author || view.owner?.name || "").trim();
+    const collectionName = String(season.title || item.collectionName || "未命名合集").trim();
+    const shortUrl = buildCollectionShortUrl(mid, sid);
+    const groupKey = `collection:${mid}/${sid}`;
+    const parentFolder = cleanUpName(item.parentFolder);
+    const groupFolder = parentFolder ? collectionName : buildUpFolderLabel(author, collectionName);
+    return {
+      ...item,
+      author: author || item.author,
+      groupType: "collection",
+      groupKey,
+      groupFolder,
+      collectionName,
+      collectionMid: String(mid),
+      collectionSid: String(sid),
+      collectionShortUrl: shortUrl,
+      parentFolder: parentFolder || item.parentFolder
+    };
+  }
+  function applyUgcSeasonToItems(items, view) {
+    return (items || []).map((it) => applyUgcSeasonToItem(it, view));
+  }
+  function normalizeBvidKey(bvid) {
+    const id = String(bvid || "").trim();
+    if (!id) return "";
+    const body = /^bv/i.test(id) ? id.slice(2) : id;
+    return `BV${body.toUpperCase()}`;
+  }
+  function applySpaceCollectionMembership(items, collections) {
+    const list = items || [];
+    const cols = collections || [];
+    if (!list.length || !cols.length) return list.map((it) => ({ ...it }));
+    const byBvid = /* @__PURE__ */ new Map();
+    for (const col of cols) {
+      const sid = String(col?.season_id || "").trim();
+      if (!sid) continue;
+      for (const raw of col.bvids || []) {
+        const key = normalizeBvidKey(raw);
+        if (!key || byBvid.has(key)) continue;
+        byBvid.set(key, col);
+      }
+    }
+    if (!byBvid.size) return list.map((it) => ({ ...it }));
+    return list.map((it) => {
+      const key = normalizeBvidKey(it.bvid);
+      const col = key ? byBvid.get(key) : void 0;
+      if (!col) return { ...it };
+      const stamped = attachCollectionGroupMeta([it], {
+        mid: col.mid,
+        season_id: col.season_id,
+        name: col.name || col.title || "未命名合集",
+        author: col.author || it.author,
+        parentFolder: it.parentFolder
+      });
+      return stamped[0] || { ...it };
+    });
+  }
+  function countSpaceCollectionMatches(items, collections) {
+    const list = items || [];
+    const cols = (collections || []).filter((c) => String(c?.season_id || "").trim());
+    if (!list.length || !cols.length) return { matched: 0, collectionCount: cols.length };
+    const memberKeys = /* @__PURE__ */ new Set();
+    for (const col of cols) {
+      for (const raw of col.bvids || []) {
+        const key = normalizeBvidKey(raw);
+        if (key) memberKeys.add(key);
+      }
+    }
+    let matched = 0;
+    for (const it of list) {
+      const key = normalizeBvidKey(it.bvid);
+      if (key && memberKeys.has(key)) matched += 1;
+    }
+    return { matched, collectionCount: cols.length };
+  }
+  function buildGroupMetaPatches(normalized) {
+    const key = String(normalized?.groupKey || "").trim();
+    if (!key) return null;
+    const author = String(normalized?.author || "").trim();
+    const groupFolder = String(normalized?.groupFolder || "").trim();
+    if (!author && !groupFolder) return null;
+    return {
+      groupKey: key,
+      author: author && author !== "未知UP" ? author : void 0,
+      groupFolder: groupFolder && !/^未知UP\b/.test(groupFolder) ? groupFolder : void 0
+    };
+  }
+  function applyGroupMetaPatchToItems(items, patch) {
+    const list = items || [];
+    if (!patch?.groupKey) return list.slice();
+    return list.map((row) => {
+      if (String(row.groupKey || "") !== patch.groupKey) return row;
+      const next = { ...row };
+      if (patch.author && (!row.author || row.author === "未知UP")) next.author = patch.author;
+      if (patch.groupFolder && (!row.groupFolder || /^未知UP\b/.test(String(row.groupFolder)))) {
+        next.groupFolder = patch.groupFolder;
+      }
+      return next;
+    });
+  }
+  function mergeGroupFields(target, source) {
+    if (!source) return target;
+    const next = { ...target };
+    if (source.groupType) next.groupType = source.groupType;
+    if (source.groupKey) next.groupKey = source.groupKey;
+    if (source.groupFolder) next.groupFolder = source.groupFolder;
+    if (source.parentFolder) next.parentFolder = source.parentFolder;
+    if (source.spaceMid != null && source.spaceMid !== "") next.spaceMid = source.spaceMid;
+    if (source.collectionName) next.collectionName = source.collectionName;
+    if (source.collectionMid != null) next.collectionMid = source.collectionMid;
+    if (source.collectionSid != null) next.collectionSid = source.collectionSid;
+    if (source.collectionShortUrl) next.collectionShortUrl = source.collectionShortUrl;
+    if (source.videoTitle) next.videoTitle = source.videoTitle;
+    if (source.author && (!target.author || target.author === "未知UP")) {
+      next.author = source.author;
+    }
+    return next;
+  }
+  function refreshGroupFolder(item) {
+    const folder = String(item.groupFolder || "").trim();
+    if (folder && !/^未知UP\b/.test(folder)) return item;
+    return { ...item, groupFolder: resolveLibraryFolderLabel(item) };
+  }
+  function suggestCaptureMode(item) {
+    if (!item) return "auto";
+    if (item.groupType === "collection" || item.collectionSid || item.collectionShortUrl || item.collectionName) {
+      return "collection";
+    }
+    const pageCount = Array.isArray(item.pages) ? item.pages.length : 0;
+    if (item.groupType === "selection" || pageCount > 1) {
+      return "selection";
+    }
+    return "auto";
+  }
+  function stripMermaidTimestampCitations(code) {
+    return String(code || "").replace(
+      /[ \t]*\[\s*(?:BV(?:号|[A-Za-z0-9]+)?\s+)?P(?:号|\d+)\s+(?:mm:ss|\d{1,2}:\d{2}(?::\d{2})?)\s*\]/gi,
+      ""
+    ).replace(
+      /[ \t]*\[\s*BV(?:号|[A-Za-z0-9]+)?\s+(?:mm:ss|\d{1,2}:\d{2}(?::\d{2})?)\s*\]/gi,
+      ""
+    ).replace(/[ \t]+(?=\r?\n|$)/g, "").trim();
+  }
+  function sanitizeMermaidTimestampCitationsInMarkdown(markdown) {
+    return String(markdown || "").replace(
+      /```mermaid\s*\r?\n([\s\S]*?)```/gi,
+      (_, code) => `\`\`\`mermaid
+${stripMermaidTimestampCitations(code)}
+\`\`\``
+    );
+  }
+  const HTML_FOLIO_PROMPT_ID = "builtin-html-reading-folio";
+  const MERMAID_PROMPT_ID = "builtin-mermaid-learning-map";
+  function looksLikeHtmlFolio(text) {
+    const raw = String(text || "");
+    if (/```mermaid\s*\n/i.test(raw) && !/```html\s*\n/i.test(raw)) return false;
+    const fence = raw.match(/```html\s*\n([\s\S]*?)```/i);
+    const body = fence?.[1] || raw;
+    return /<article\b[^>]*class=(["'])[^"']*\bbsb-folio\b/i.test(body);
+  }
+  function extractHtmlFolioSource(text) {
+    const raw = String(text || "");
+    const fence = raw.match(/```html\s*\n([\s\S]*?)```/i);
+    if (fence?.[1]) return String(fence[1]).trim();
+    const article = raw.match(
+      /<article\b[^>]*class=["'][^"']*\bbsb-folio\b[^>]*>[\s\S]*<\/article>/i
+    );
+    return article ? article[0].trim() : "";
+  }
+  function postprocessRenderKind(input) {
+    if (input.viewingPreprocess) return "markdown";
+    if (input.stage && input.stage !== "postprocess") return "markdown";
+    const id = String(input.promptId || "");
+    const name = String(input.promptName || "");
+    if (id === HTML_FOLIO_PROMPT_ID || /html-reading-folio/i.test(id)) return "folio";
+    if (id === MERMAID_PROMPT_ID || /mermaid-learning-map/i.test(id)) return "mermaid";
+    if (/html|阅读页|folio/i.test(name) && !/mermaid/i.test(name)) return "folio";
+    if (/mermaid|图谱/i.test(name)) return "mermaid";
+    return looksLikeHtmlFolio(input.text) ? "folio" : "markdown";
+  }
+  function isHtmlFolioSourceForRun(input) {
+    return postprocessRenderKind(input) === "folio";
+  }
+  function splitMermaidDocument(text) {
+    const raw = String(text || "").replace(/\r\n/g, "\n");
+    const title = (raw.match(/^#\s+(.+)$/m) || [])[1]?.trim() || "";
+    const sections = [];
+    const fenceRe = /```mermaid\s*\n([\s\S]*?)```/gi;
+    let lastIndex = 0;
+    let match;
+    let index = 0;
+    while (match = fenceRe.exec(raw)) {
+      const before = raw.slice(lastIndex, match.index);
+      const headingMatch = before.match(/##\s+(.+)\s*$/m);
+      const heading = headingMatch?.[1]?.trim() || `图 ${index + 1}`;
+      const prose = before.replace(/##\s+.+\s*$/m, "").replace(/^#\s+.+$/m, "").trim();
+      sections.push({ heading, mermaid: String(match[1] || "").trim(), prose });
+      lastIndex = match.index + match[0].length;
+      index += 1;
+    }
+    const tail = raw.slice(lastIndex).trim();
+    if (!sections.length) {
+      return {
+        title,
+        sections: [{ heading: title || "后处理", mermaid: "", prose: raw.trim() }]
+      };
+    }
+    if (tail) {
+      const last = sections[sections.length - 1];
+      if (last) last.prose = [last.prose, tail].filter(Boolean).join("\n\n");
+    }
+    return { title, sections };
+  }
+  function sanitizeReadingHtml(html) {
+    return String(html || "").replace(/<script\b[\s\S]*?<\/script>/gi, "").replace(/<style\b[\s\S]*?<\/style>/gi, "").replace(/<iframe\b[\s\S]*?<\/iframe>/gi, "").replace(/on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "").replace(/javascript:/gi, "");
+  }
+  function decideScriptLoad(input) {
+    if (input.globalAvailable) return "ready";
+    if (input.markedFailed) return "failed";
+    if (input.markedReady) return "failed";
+    return "pending";
+  }
+  function paneShouldShow(activeId, paneId) {
+    return String(activeId || "") === String(paneId || "");
+  }
+  function resolvePageGlobal(name, scopes) {
+    for (const scope of scopes) {
+      const value = scope?.[name];
+      if (value != null) return value;
+    }
+    return null;
+  }
+  function mermaidDomId(prefix, index) {
+    const clean = String(prefix || "zhfMmd").replace(/[^a-zA-Z0-9]/g, "");
+    const base = /^[A-Za-z]/.test(clean) ? clean : `mmd${clean}`;
+    return `${base}${Math.max(0, Number(index) || 0)}${Date.now().toString(36)}`;
+  }
+  const SHIFT = [
+    7,
+    12,
+    17,
+    22,
+    7,
+    12,
+    17,
+    22,
+    7,
+    12,
+    17,
+    22,
+    7,
+    12,
+    17,
+    22,
+    5,
+    9,
+    14,
+    20,
+    5,
+    9,
+    14,
+    20,
+    5,
+    9,
+    14,
+    20,
+    5,
+    9,
+    14,
+    20,
+    4,
+    11,
+    16,
+    23,
+    4,
+    11,
+    16,
+    23,
+    4,
+    11,
+    16,
+    23,
+    4,
+    11,
+    16,
+    23,
+    6,
+    10,
+    15,
+    21,
+    6,
+    10,
+    15,
+    21,
+    6,
+    10,
+    15,
+    21,
+    6,
+    10,
+    15,
+    21
+  ];
+  const TABLE = Array.from(
+    { length: 64 },
+    (_, index) => Math.floor(Math.abs(Math.sin(index + 1)) * 4294967296) >>> 0
+  );
+  function rotateLeft(value, count) {
+    return (value << count | value >>> 32 - count) >>> 0;
+  }
+  function hex32(value) {
+    return [0, 8, 16, 24].map((shift) => (value >>> shift & 255).toString(16).padStart(2, "0")).join("");
+  }
+  function md5(input) {
+    const bytes = new TextEncoder().encode(input);
+    const paddedLength = Math.ceil((bytes.length + 9) / 64) * 64;
+    const padded = new Uint8Array(paddedLength);
+    padded.set(bytes);
+    padded[bytes.length] = 128;
+    const view = new DataView(padded.buffer);
+    const bitLength = BigInt(bytes.length) * 8n;
+    view.setUint32(paddedLength - 8, Number(bitLength & 0xffffffffn), true);
+    view.setUint32(paddedLength - 4, Number(bitLength >> 32n), true);
+    let a0 = 1732584193;
+    let b0 = 4023233417;
+    let c0 = 2562383102;
+    let d0 = 271733878;
+    for (let offset = 0; offset < paddedLength; offset += 64) {
+      const words = Array.from(
+        { length: 16 },
+        (_, index) => view.getUint32(offset + index * 4, true)
+      );
+      let a = a0;
+      let b = b0;
+      let c = c0;
+      let d = d0;
+      for (let index = 0; index < 64; index += 1) {
+        let f;
+        let wordIndex;
+        if (index < 16) {
+          f = b & c | ~b & d;
+          wordIndex = index;
+        } else if (index < 32) {
+          f = d & b | ~d & c;
+          wordIndex = (5 * index + 1) % 16;
+        } else if (index < 48) {
+          f = b ^ c ^ d;
+          wordIndex = (3 * index + 5) % 16;
+        } else {
+          f = c ^ (b | ~d);
+          wordIndex = 7 * index % 16;
+        }
+        const sum = a + f + (TABLE[index] ?? 0) + (words[wordIndex] ?? 0) >>> 0;
+        const nextB = b + rotateLeft(sum, SHIFT[index] ?? 0) >>> 0;
+        a = d;
+        d = c;
+        c = b;
+        b = nextB;
+      }
+      a0 = a0 + a >>> 0;
+      b0 = b0 + b >>> 0;
+      c0 = c0 + c >>> 0;
+      d0 = d0 + d >>> 0;
+    }
+    return hex32(a0) + hex32(b0) + hex32(c0) + hex32(d0);
+  }
+  function parseSeconds(value) {
+    if (value == null) return 0;
+    if (typeof value === "number") return value;
+    const parsed = Number(String(value).trim().replace(/s$/i, ""));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  function toCues(body) {
+    return (body ?? []).map((cue, position) => {
+      const from = Number(cue.from) || 0;
+      const to = Number(cue.to) || 0;
+      const sid = cue.sid == null ? Number.NaN : Number(cue.sid);
+      return {
+        index: Number.isFinite(sid) ? sid : position + 1,
+        from: `${from.toFixed(2)}s`,
+        to: `${to.toFixed(2)}s`,
+        from_sec: from,
+        to_sec: to,
+        content: String(cue.content || "")
+      };
+    });
+  }
+  function formatSrtTimestamp(seconds) {
+    const totalMs = Math.round(Math.max(0, seconds) * 1e3);
+    const hours = Math.floor(totalMs / 36e5);
+    const minuteRemainder = totalMs % 36e5;
+    const minutes = Math.floor(minuteRemainder / 6e4);
+    const secondRemainder = minuteRemainder % 6e4;
+    const secs = Math.floor(secondRemainder / 1e3);
+    const milliseconds = secondRemainder % 1e3;
+    return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")},${String(milliseconds).padStart(3, "0")}`;
+  }
+  function cuesToSrt(cues) {
+    const lines = [];
+    let sequence = 0;
+    for (const cue of cues) {
+      const text = String(cue.content || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+      if (!text) continue;
+      sequence += 1;
+      lines.push(String(sequence));
+      lines.push(
+        `${formatSrtTimestamp(parseSeconds(cue.from_sec ?? cue.from))} --> ${formatSrtTimestamp(parseSeconds(cue.to_sec ?? cue.to))}`
+      );
+      lines.push(text, "");
+    }
+    return lines.join("\n");
+  }
+  function cuesToTxt(cues) {
+    return cues.map((cue) => String(cue.content || "").trim()).filter(Boolean).join("\n");
+  }
+  function formatClock(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor(total % 3600 / 60);
+    const secs = total % 60;
+    return hours > 0 ? `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}` : `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  function cuesToAiText(cues, bvid, page) {
+    const rows = [];
+    let previous = "";
+    for (const cue of cues) {
+      const content = String(cue.content || "").replace(/\s+/g, " ").trim();
+      if (!content || content === previous) continue;
+      previous = content;
+      rows.push(
+        `[${bvid || "BV"} P${Math.max(1, Number(page) || 1)} ${formatClock(cue.from_sec ?? parseSeconds(cue.from))}] ${content}`
+      );
+    }
+    return rows.join("\n");
+  }
+  function cueTextLength(cue, bvid, page) {
+    return String(
+      `[${bvid} P${Math.max(1, Number(page) || 1)} ${formatClock(cue.from_sec ?? parseSeconds(cue.from))}] ${String(cue.content || "").trim()}
+`
+    ).length;
+  }
+  function splitCuesForPreprocess(item, settings) {
+    const cues = (item.data ?? []).filter(
+      (cue) => String(cue.content || "").trim()
+    );
+    if (!cues.length) return [];
+    const page = item.page || 1;
+    const bvid = item.bvid || "BV";
+    const targetSeconds = Math.max(120, settings.targetMinutes * 60);
+    const overlapSeconds = Math.max(0, settings.overlapSeconds);
+    const hardChars = Math.max(8e3, settings.maxChars);
+    const specs = [];
+    let coreStartIndex = 0;
+    while (coreStartIndex < cues.length) {
+      const firstCue = cues[coreStartIndex];
+      if (!firstCue) break;
+      const coreStartSeconds = Number(
+        firstCue.from_sec ?? parseSeconds(firstCue.from)
+      );
+      let endIndex = coreStartIndex;
+      let chars = 0;
+      while (endIndex < cues.length) {
+        const cue = cues[endIndex];
+        if (!cue) break;
+        const nextChars = chars + cueTextLength(cue, bvid, page);
+        const cueEnd = Number(cue.to_sec ?? parseSeconds(cue.to));
+        const duration = Math.max(0, cueEnd - coreStartSeconds);
+        if (endIndex > coreStartIndex && (nextChars > hardChars || duration >= targetSeconds)) {
+          break;
+        }
+        chars = nextChars;
+        endIndex += 1;
+      }
+      if (endIndex <= coreStartIndex) endIndex = coreStartIndex + 1;
+      let overlapStartIndex = coreStartIndex;
+      if (specs.length && overlapSeconds > 0) {
+        const wanted = coreStartSeconds - overlapSeconds;
+        while (overlapStartIndex > 0) {
+          const previous = cues[overlapStartIndex - 1];
+          if (!previous) break;
+          const previousSeconds = Number(
+            previous.from_sec ?? parseSeconds(previous.from)
+          );
+          if (previousSeconds < wanted) break;
+          overlapStartIndex -= 1;
+        }
+      }
+      let chunkText = cuesToAiText(
+        cues.slice(overlapStartIndex, endIndex),
+        bvid,
+        page
+      );
+      while (chunkText.length > hardChars && overlapStartIndex < coreStartIndex) {
+        overlapStartIndex += 1;
+        chunkText = cuesToAiText(
+          cues.slice(overlapStartIndex, endIndex),
+          bvid,
+          page
+        );
+      }
+      if (chunkText.length > hardChars) chunkText = chunkText.slice(0, hardChars);
+      const overlapCue = cues[overlapStartIndex];
+      const lastCue = cues[Math.max(coreStartIndex, endIndex - 1)];
+      if (!overlapCue || !lastCue) break;
+      specs.push({
+        text: chunkText,
+        coreStartSec: coreStartSeconds,
+        chunkStartSec: Number(
+          overlapCue.from_sec ?? parseSeconds(overlapCue.from)
+        ),
+        endSec: Number(lastCue.to_sec ?? parseSeconds(lastCue.to)),
+        coreStartIdx: coreStartIndex,
+        overlapStartIdx: overlapStartIndex,
+        endIdx: endIndex
+      });
+      coreStartIndex = endIndex;
+    }
+    return specs;
+  }
+  function parseEvidenceTimestampSeconds(text) {
+    const match = String(text || "").match(
+      /\[[^\]\n]*?\b(?:(\d{1,2}):)?(\d{2}):(\d{2})\]/
+    );
+    if (!match) return null;
+    const hours = Number(match[1] || 0);
+    const minutes = Number(match[2] || 0);
+    const seconds = Number(match[3] || 0);
+    return [hours, minutes, seconds].every(Number.isFinite) ? hours * 3600 + minutes * 60 + seconds : null;
+  }
+  function trimProcessedOverlap(text, coreStartSec) {
+    const source = String(text || "").trim();
+    if (!source || !(coreStartSec > 0)) return source;
+    const blocks = source.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean);
+    const kept = [];
+    let pending = [];
+    let sawKeptTimestamp = false;
+    let sawAnyTimestamp = false;
+    for (const block of blocks) {
+      const seconds = parseEvidenceTimestampSeconds(block);
+      if (seconds == null) {
+        if (sawKeptTimestamp) kept.push(block);
+        else pending.push(block);
+        continue;
+      }
+      sawAnyTimestamp = true;
+      if (seconds + 0.75 < coreStartSec) {
+        pending = [];
+        continue;
+      }
+      if (!sawKeptTimestamp && pending.length) kept.push(...pending);
+      pending = [];
+      kept.push(block);
+      sawKeptTimestamp = true;
+    }
+    if (!sawAnyTimestamp || !sawKeptTimestamp) return source;
+    return kept.join("\n\n").trim();
+  }
+  function dedupeExactBlocks(text) {
+    const seen = /* @__PURE__ */ new Set();
+    const output = [];
+    for (const block of String(text || "").split(/\n{2,}/).map((value) => value.trim()).filter(Boolean)) {
+      const key = block.replace(/\s+/g, " ").trim().toLocaleLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      output.push(block);
+    }
+    return output.join("\n\n").trim();
+  }
+  function stitchPreprocessChunks(chunkSpecs, outputs) {
+    const parts = [];
+    for (let index = 0; index < chunkSpecs.length; index += 1) {
+      const spec = chunkSpecs[index];
+      if (!spec) continue;
+      const cleaned = index === 0 ? String(outputs[index] || "").trim() : trimProcessedOverlap(String(outputs[index] || ""), spec.coreStartSec);
+      if (cleaned) parts.push(cleaned);
+    }
+    return dedupeExactBlocks(parts.join("\n\n"));
+  }
+  function preprocessCacheKey(item, raw, prompt, config, settings) {
+    const source = `${item.bvid || "BV"}:P${item.page || 1}`;
+    const promptSignature = md5(
+      `${prompt.systemPrompt}
+---
+${prompt.userPromptTemplate}`
+    );
+    const modelSignature = md5(
+      `${config.baseUrl}|${config.model}|${config.temperature}|${config.maxTokens}`
+    );
+    const chunkSignature = md5(
+      `${settings.targetMinutes}|${settings.overlapSeconds}|${settings.maxChars}`
+    );
+    return `ai-preprocess:${source}:${md5(raw)}:${promptSignature}:${modelSignature}:${chunkSignature}`;
+  }
+  const PROMPT_KEYS = [
+    "title",
+    "bvid",
+    "author",
+    "subtitle",
+    "rawSubtitle",
+    "processedSubtitle",
+    "chunkIndex",
+    "chunkCount",
+    "chunkStart",
+    "coreStart",
+    "chunkEnd",
+    "anchorText",
+    "sourceContext",
+    "ancestorPath",
+    "question"
+  ];
+  const PROMPT_KEY_PATTERN = /\{\{\s*(title|bvid|author|subtitle|rawSubtitle|processedSubtitle|chunkIndex|chunkCount|chunkStart|coreStart|chunkEnd|anchorText|sourceContext|ancestorPath|question)\s*\}\}/g;
+  function renderPromptTemplate(template, variables) {
+    const values = Object.fromEntries(
+      // Legacy uses `value || ""`; retain false/zero compatibility while the
+      // new chunk boundary variables extend the supported key set.
+      PROMPT_KEYS.map((key) => [key, String(variables?.[key] || "")])
+    );
+    return String(template || "").replace(
+      PROMPT_KEY_PATTERN,
+      (_, key) => values[key] ?? ""
+    );
+  }
+  const CORE_VERSION = "0.6.0";
+  const core = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
+    __proto__: null,
+    CORE_VERSION,
+    HTML_FOLIO_PROMPT_ID,
+    MERMAID_PROMPT_ID,
+    PROMPT_KEYS,
+    SHORTCUT_COMMANDS,
+    SPACE_LOOSE_VIDEOS_FOLDER,
+    SUBTITLE_EXPORT_INDEX_NAME,
+    SUBTITLE_EXPORT_ROOT,
+    applyGroupMetaPatchToItems,
+    applySpaceCollectionMembership,
+    applyUgcSeasonToItem,
+    applyUgcSeasonToItems,
+    attachCollectionGroupMeta,
+    attachSelectionGroupMeta,
+    attachSpaceLooseVideosMeta,
+    attachUserSpaceGroupMeta,
+    buildCollectionShortUrl,
+    buildGroupMetaPatches,
+    buildLibraryRenderNodes,
+    buildSubtitleExportIndexPath,
+    buildSubtitleExportRelativePath,
+    buildUpFolderLabel,
+    buildVideoShortUrl,
+    collectionIndexKey,
+    countSpaceCollectionMatches,
+    cuesToAiText,
+    cuesToSrt,
+    cuesToTxt,
+    decideScriptLoad,
+    dedupeExactBlocks,
+    describeSubtitleExport,
+    extractHtmlFolioSource,
+    formatClock,
+    formatSrtTimestamp,
+    inferLibraryGroupType,
+    isHtmlFolioSourceForRun,
+    isSpaceLooseVideosKey,
+    joinFileName,
+    knowledgeBranchContext,
+    looksLikeHtmlFolio,
+    md5,
+    mergeGroupFields,
+    mermaidDomId,
+    normalizeExportItem,
+    paneShouldShow,
+    parseEvidenceTimestampSeconds,
+    parseExportIndexMd,
+    parseKnowledgeOutput,
+    parseSeconds,
+    postprocessRenderKind,
+    preprocessCacheKey,
+    refreshGroupFolder,
+    renderExportIndexMd,
+    renderPromptTemplate,
+    resolveExportFolderName,
+    resolveExportFolderSegments,
+    resolveFolderSegments,
+    resolveIndexVideoTitle,
+    resolveLibraryFolderLabel,
+    resolveLibraryGroupKey,
+    resolvePageGlobal,
+    resolvePartLabel,
+    resolveSeriesTitle,
+    resolveSpaceGroupKey,
+    resolveSpaceLooseVideosKey,
+    resolveSubtitleFileStem,
+    safePathSegment,
+    sanitizeMermaidTimestampCitationsInMarkdown,
+    sanitizeReadingHtml,
+    setGroupSelection,
+    shortcutChordFromEvent,
+    shortcutDisplayChord,
+    shortcutEditableTarget,
+    shortcutHasStrongModifier,
+    shortcutKeyLabel,
+    shouldIgnoreShortcutEvent,
+    splitCuesForPreprocess,
+    splitMermaidDocument,
+    stitchPreprocessChunks,
+    stripMermaidTimestampCitations,
+    suggestCaptureMode,
+    toCues,
+    trimProcessedOverlap,
+    upsertCollectionExportIndex,
+    upsertExportIndexMap,
+    upsertIndexForExportItem,
+    upsertVideoExportIndex,
+    videoIndexKey
+  }, Symbol.toStringTag, { value: "Module" }));
+  function createUserscriptRuntime(host2) {
+    return {
+      storage: {
+        async get(key, fallback) {
+          const value = await host2.storageGet(key, fallback);
+          return value === void 0 ? fallback : value;
+        },
+        async set(key, value) {
+          await host2.storageSet(key, value);
+        },
+        async remove(key) {
+          await host2.storageRemove(key);
+        }
+      },
+      network: {
+        request(url, request) {
+          return host2.request(url, request);
+        },
+        async json(url, request) {
+          const response = await host2.request(url, request);
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${url}`);
+          }
+          return JSON.parse(response.text);
+        }
+      },
+      clipboard: {
+        async writeText(text) {
+          await host2.writeClipboard(text);
+        }
+      },
+      style: {
+        add(css) {
+          host2.addStyle(css);
+        }
+      },
+      shortcuts: {
+        register(bindings, options) {
+          return host2.registerShortcuts(bindings, options);
+        }
+      },
+      page: {
+        href: () => host2.pageHref(),
+        window: () => host2.pageWindow,
+        onNavigate: (listener) => host2.onNavigate(listener)
+      },
+      hub: {
+        available: () => host2.hubAvailable(),
+        send: (path, payload) => host2.hubSend(path, payload)
+      }
+    };
+  }
+  const historyPatches = /* @__PURE__ */ new WeakMap();
+  function subscribeHistoryPatch(history, callback) {
+    let patch = historyPatches.get(history);
+    if (!patch) {
+      const originalPush = history.pushState;
+      const originalReplace = history.replaceState;
+      const callbacks = /* @__PURE__ */ new Set();
+      const notify = () => {
+        for (const subscriber of [...callbacks]) subscriber();
+      };
+      const wrappedPush = function wrappedPush2(...args) {
+        const result = originalPush.apply(this, args);
+        notify();
+        return result;
+      };
+      const wrappedReplace = function wrappedReplace2(...args) {
+        const result = originalReplace.apply(this, args);
+        notify();
+        return result;
+      };
+      patch = {
+        originalPush,
+        originalReplace,
+        wrappedPush,
+        wrappedReplace,
+        callbacks
+      };
+      history.pushState = wrappedPush;
+      history.replaceState = wrappedReplace;
+      historyPatches.set(history, patch);
+    }
+    patch.callbacks.add(callback);
+    return () => {
+      const current = historyPatches.get(history);
+      if (!current) return;
+      current.callbacks.delete(callback);
+      if (current.callbacks.size) return;
+      if (history.pushState === current.wrappedPush) {
+        history.pushState = current.originalPush;
+      }
+      if (history.replaceState === current.wrappedReplace) {
+        history.replaceState = current.originalReplace;
+      }
+      historyPatches.delete(history);
+    };
+  }
+  function installSpaNavigateAdapter(options, listener) {
+    const historyWindow = options.historyWindow;
+    const eventWindow = options.eventWindow ?? historyWindow;
+    const documentRef = options.documentRef ?? null;
+    const getHref = options.getHref ?? (() => String(eventWindow.location?.href || historyWindow.location?.href || ""));
+    const pollIntervalMs = options.pollIntervalMs === void 0 ? 2e3 : options.pollIntervalMs;
+    const setIntervalFn = options.setIntervalFn ?? setInterval;
+    const clearIntervalFn = options.clearIntervalFn ?? clearInterval;
+    const setTimeoutFn = options.setTimeoutFn ?? setTimeout;
+    let lastHref = getHref();
+    let disposed = false;
+    const check = () => {
+      if (disposed) return;
+      const href = getHref();
+      if (href === lastHref) return;
+      lastHref = href;
+      listener();
+    };
+    const scheduleCheck = () => {
+      setTimeoutFn(() => check(), 0);
+    };
+    const unsubscribeHistory = subscribeHistoryPatch(
+      historyWindow.history,
+      scheduleCheck
+    );
+    const onPopState = () => check();
+    const onHashChange = () => check();
+    const onPageShow = () => check();
+    const onVisibility = () => {
+      if (!documentRef || documentRef.visibilityState === "visible") check();
+    };
+    eventWindow.addEventListener("popstate", onPopState);
+    eventWindow.addEventListener("hashchange", onHashChange);
+    eventWindow.addEventListener("pageshow", onPageShow);
+    documentRef?.addEventListener("visibilitychange", onVisibility);
+    let pollTimer = null;
+    if (pollIntervalMs > 0) {
+      pollTimer = setIntervalFn(() => {
+        if (!documentRef || documentRef.visibilityState === "visible") check();
+      }, pollIntervalMs);
+    }
+    return {
+      check,
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        unsubscribeHistory();
+        eventWindow.removeEventListener("popstate", onPopState);
+        eventWindow.removeEventListener("hashchange", onHashChange);
+        eventWindow.removeEventListener("pageshow", onPageShow);
+        documentRef?.removeEventListener("visibilitychange", onVisibility);
+        if (pollTimer != null) clearIntervalFn(pollTimer);
+      }
+    };
+  }
+  function registerShortcutRuntime(bindings, options = {}) {
+    const target = options.target;
+    if (!target) {
+      throw new Error("registerShortcutRuntime requires a target EventTarget");
+    }
+    const capture = options.capture !== false;
+    const protectInput = options.protectInput !== false;
+    const stopOnMatch = options.stopOnMatch !== false;
+    const enabled = options.enabled !== false;
+    const listener = (event) => {
+      if (protectInput && shouldIgnoreShortcutEvent(event, { enabled })) {
+        return;
+      }
+      if (!protectInput && options.enabled === false) return;
+      const chord = shortcutChordFromEvent(event);
+      if (!chord) return;
+      const binding = bindings.find((candidate) => candidate.chord === chord);
+      if (!binding) return;
+      if (stopOnMatch) {
+        const native = event;
+        native.preventDefault?.();
+        native.stopImmediatePropagation?.();
+      }
+      try {
+        void Promise.resolve(binding.handler()).catch((error) => {
+          options.onError?.(error);
+        });
+      } catch (error) {
+        options.onError?.(error);
+      }
+    };
+    target.addEventListener("keydown", listener, capture);
+    return () => target.removeEventListener("keydown", listener, capture);
+  }
+  const PROMPT_STAGES = [
+    "preprocess",
+    "postprocess",
+    "knowledge"
+  ];
+  function isPromptStage(value) {
+    return value === "preprocess" || value === "postprocess" || value === "knowledge";
+  }
+  function normalizePromptStage(value) {
+    if (value === "postprocess" || value === "postprocessing") return "postprocess";
+    if (value === "knowledge") return "knowledge";
+    if (value === "preprocess" || value === "preprocessing") return "preprocess";
+    return "postprocess";
+  }
+  const V6_STORAGE_KEYS = {
+    ui: "bili-subbatch-ui-v2",
+    aiLegacy: "bili-subbatch-ai-v2",
+    aiProfiles: "bili-subbatch-ai-profiles-v1",
+    /** @deprecated Use aiProfiles. Kept as a source-compatible alias. */
+    aiConfig: "bili-subbatch-ai-profiles-v1",
+    prompts: "bili-subbatch-prompts-v1",
+    shortcuts: "bili-subbatch-shortcuts-v1",
+    postTasks: "bili-subbatch-post-tasks-v1",
+    knowledgeModel: "bili-subbatch-knowledge-model-v1",
+    preprocessEnabled: "bili-subbatch-preprocess-enabled-v1",
+    preprocessModel: "bili-subbatch-preprocess-model-v1",
+    preprocessConcurrency: "bili-subbatch-preprocess-concurrency-v1",
+    preprocessTargetMinutes: "bili-subbatch-preprocess-target-minutes-v1",
+    preprocessOverlapSeconds: "bili-subbatch-preprocess-overlap-seconds-v1",
+    preprocessMaxChars: "bili-subbatch-preprocess-max-chars-v1",
+    preprocessRetries: "bili-subbatch-preprocess-retries-v1",
+    autoCapture: "bili-subbatch-auto-capture-v1",
+    autoAnalyze: "bili-subbatch-auto-analyze-v1",
+    transcriptFollow: "bili-subbatch-transcript-follow-v2",
+    playerSubtitle: "bili-subbatch-player-subtitle-v2"
+  };
+  const V6_SCHEMA_VERSIONS = {
+    aiProfiles: 4,
+    prompts: 5,
+    shortcuts: 2,
+    postTasks: 1
+  };
+  const V6_BUILTIN_PROMPT_IDS = {
+    preprocess: "builtin-subtitle-normalizer",
+    postprocess: "builtin-mermaid-learning-map",
+    knowledge: "builtin-knowledge-drilldown"
+  };
+  const V6_KNOWLEDGE_DB = {
+    name: "bili-subbatch-knowledge-v1",
+    version: 1,
+    anchorStore: "anchors",
+    nodeStore: "nodes"
+  };
+  const V6_SHORTCUT_COMMAND_IDS = [
+    "toggle-panel",
+    "open-processed",
+    "open-postprocess",
+    "toggle-dock"
+  ];
+  const SCHEMA_VERSION = 1;
+  const schemas = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
+    __proto__: null,
+    PROMPT_STAGES,
+    SCHEMA_VERSION,
+    V6_BUILTIN_PROMPT_IDS,
+    V6_KNOWLEDGE_DB,
+    V6_SCHEMA_VERSIONS,
+    V6_SHORTCUT_COMMAND_IDS,
+    V6_STORAGE_KEYS,
+    isPromptStage,
+    normalizePromptStage
+  }, Symbol.toStringTag, { value: "Module" }));
+  function extractBvid(text) {
+    if (!text) return "";
+    const value = String(text).trim();
+    if (!value) return "";
+    const ready = value.match(/^(answer|article|pin)_(\d+)$/i);
+    if (ready?.[1] && ready[2]) return `${ready[1].toLowerCase()}_${ready[2]}`;
+    const answer = value.match(/\/answer\/(\d+)/i);
+    if (answer) return `answer_${answer[1]}`;
+    const pin = value.match(/\/pin\/(\d+)/i);
+    if (pin) return `pin_${pin[1]}`;
+    const article = value.match(/zhuanlan\.zhihu\.com\/p\/(\d+)/i) || (/zhuanlan|article|\/p\/\d+/i.test(value) ? value.match(/\/p\/(\d+)/) : null);
+    if (article) return `article_${article[1]}`;
+    return "";
+  }
+  const extractItemId = extractBvid;
+  function routeVideoKey(bvid, page) {
+    return `${String(bvid || "")}:P${Math.max(1, Number(page) || 1)}`;
+  }
+  const routeItemKey = routeVideoKey;
+  function pickHintIds(hints = {}) {
+    const out = {};
+    if (hints.mid) out.mid = hints.mid;
+    if (hints.season_id) out.season_id = hints.season_id;
+    if (hints.media_id) out.media_id = hints.media_id;
+    if (hints.bvid) out.bvid = hints.bvid;
+    if (hints.keyword) out.keyword = hints.keyword;
+    return out;
+  }
+  function resolveStableItemId(href, fallbacks = {}) {
+    const fromUrl = extractBvid(href);
+    if (fromUrl) return fromUrl;
+    if (fallbacks.transcriptId) return String(fallbacks.transcriptId);
+    if (fallbacks.selectedId) return String(fallbacks.selectedId);
+    return "";
+  }
+  function itemIdFromRouteKey(key) {
+    const raw = String(key || "").trim();
+    if (!raw) return "";
+    return raw.replace(/:P\d+$/i, "");
+  }
+  function resolveSessionItemId(input) {
+    const fromUrl = extractBvid(input.href);
+    if (fromUrl) return fromUrl;
+    if (input.generationLive && input.sessionItemId) {
+      return extractBvid(input.sessionItemId) || String(input.sessionItemId);
+    }
+    if (input.captureItemId) {
+      return extractBvid(input.captureItemId) || String(input.captureItemId);
+    }
+    if (input.pinnedItemId) {
+      return extractBvid(input.pinnedItemId) || String(input.pinnedItemId);
+    }
+    if (input.transcriptId) return String(input.transcriptId);
+    if (input.selectedId) return String(input.selectedId);
+    if (input.focusedCardId) return String(input.focusedCardId);
+    return "";
+  }
+  function shouldAbortAiForZhihuNavigation(input) {
+    const nextId = extractBvid(input.nextHref);
+    if (!nextId) return false;
+    const prevId = extractBvid(input.prevHref);
+    const prevKey = prevId ? routeVideoKey(prevId, 1) : String(input.lastItemKey || "");
+    return routeVideoKey(nextId, 1) !== prevKey;
+  }
+  function extractUrlHints(href) {
+    const hints = {
+      bvid: "",
+      mid: "",
+      season_id: "",
+      media_id: "",
+      keyword: "",
+      fromVideoPath: false
+    };
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return hints;
+    }
+    hints.bvid = extractBvid(url.href) || "";
+    hints.keyword = (url.searchParams.get("q") || url.searchParams.get("query") || url.searchParams.get("keyword") || "").trim();
+    const people = url.pathname.match(/\/people\/([^/]+)/);
+    if (people?.[1]) hints.mid = decodeURIComponent(people[1]);
+    const collection = url.pathname.match(/\/collection\/(\d+)/);
+    if (collection?.[1]) hints.media_id = collection[1];
+    const question = url.pathname.match(/\/question\/(\d+)/);
+    if (question?.[1]) hints.season_id = question[1];
+    if (/\/answer\/|zhuanlan\.zhihu\.com\/p\/|\/pin\//i.test(url.href)) {
+      hints.fromVideoPath = true;
+    }
+    return hints;
+  }
+  function detectContext(href, hints = {}) {
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return { type: "unknown", source: "auto" };
+    }
+    const host2 = url.hostname.toLowerCase();
+    const path = url.pathname;
+    const merged = {
+      ...extractUrlHints(href),
+      ...Object.fromEntries(
+        Object.entries(hints).filter(([, value]) => value != null && value !== "")
+      )
+    };
+    if (host2 === "zhuanlan.zhihu.com" && /\/p\/\d+/.test(path)) {
+      return {
+        type: "video",
+        source: "auto",
+        bvid: extractBvid(url.href),
+        page: 1,
+        note: "zhuanlan"
+      };
+    }
+    if (/\/question\/\d+\/answer\/\d+/.test(path)) {
+      const ctx = {
+        type: "video",
+        source: "auto",
+        bvid: extractBvid(url.href),
+        page: 1,
+        note: "answer"
+      };
+      if (merged.season_id) ctx.season_id = merged.season_id;
+      return ctx;
+    }
+    if (/\/question\/\d+/.test(path)) {
+      const ctx = {
+        type: "collection",
+        source: "auto",
+        page: 1,
+        note: "question"
+      };
+      const questionId = (path.match(/\/question\/(\d+)/) || [])[1];
+      if (questionId) ctx.season_id = questionId;
+      const itemId = extractBvid(url.href);
+      if (itemId) ctx.bvid = itemId;
+      return ctx;
+    }
+    if (/\/pin\/\d+/.test(path)) {
+      return {
+        type: "video",
+        source: "auto",
+        bvid: extractBvid(url.href),
+        page: 1,
+        note: "pin"
+      };
+    }
+    const people = path.match(/^\/people\/([^/]+)/);
+    if (people?.[1]) {
+      return {
+        type: "user",
+        source: "auto",
+        mid: decodeURIComponent(people[1]),
+        note: "people"
+      };
+    }
+    const collection = path.match(/\/collection\/(\d+)/);
+    if (collection?.[1]) {
+      return { type: "favorite", source: "auto", media_id: collection[1] };
+    }
+    if (/\/search/.test(path)) {
+      const keyword = merged.keyword;
+      if (keyword) return { type: "search", source: "auto", keyword, page: 1 };
+      return { type: "unknown", source: "auto" };
+    }
+    if (merged.bvid) {
+      return {
+        type: "video",
+        source: "auto",
+        bvid: merged.bvid,
+        page: 1,
+        note: "dom_id",
+        ...pickHintIds(merged)
+      };
+    }
+    return { type: "unknown", source: "auto", ...pickHintIds(merged) };
+  }
+  function itemUrlFromId(id, questionId = "") {
+    const match = String(id || "").match(/^(answer|article|pin)_(\d+)$/);
+    if (!match) return "";
+    if (match[1] === "article") return `https://zhuanlan.zhihu.com/p/${match[2]}`;
+    if (match[1] === "pin") return `https://www.zhihu.com/pin/${match[2]}`;
+    if (questionId) return `https://www.zhihu.com/question/${questionId}/answer/${match[2]}`;
+    return `https://www.zhihu.com/answer/${match[2]}`;
+  }
+  function storageKeysFor(key) {
+    const k = String(key || "");
+    if (!k) return [];
+    const keys = [k];
+    if (k.startsWith("zhihuan-")) keys.push(`bili-subbatch-${k.slice("zhihuan-".length)}`);
+    if (k.startsWith("bili-subbatch-")) keys.push(`zhihuan-${k.slice("bili-subbatch-".length)}`);
+    return [...new Set(keys)];
+  }
+  function firstNonEmptyStorageValue(keys, read) {
+    for (const key of keys) {
+      try {
+        const value = read(key);
+        if (value != null && value !== "") return value;
+      } catch {
+      }
+    }
+    return null;
+  }
+  const CATALOG_CAP = 80;
+  const DEFAULT_QUEUE_CONCURRENCY = 6;
+  function catalogKey(id) {
+    return `${String(id || "").trim()}:P1`;
+  }
+  function upsertCatalogEntry(list, incoming, cap = CATALOG_CAP) {
+    const id = String(incoming.id || "").trim();
+    if (!id) return Array.isArray(list) ? list : [];
+    const key = incoming.key || catalogKey(id);
+    const current = Array.isArray(list) ? list.slice() : [];
+    const existing = current.find((entry) => entry.id === id || entry.key === key);
+    if (existing) {
+      if (incoming.title) existing.title = String(incoming.title);
+      if (incoming.author) existing.author = String(incoming.author);
+      if (incoming.url) existing.url = String(incoming.url);
+      if (incoming.kind) existing.kind = String(incoming.kind);
+      if (incoming.status && incoming.status !== "seen") existing.status = incoming.status;
+      return current;
+    }
+    current.push({
+      id,
+      key,
+      title: String(incoming.title || id),
+      author: String(incoming.author || ""),
+      url: String(incoming.url || ""),
+      kind: String(incoming.kind || "answer"),
+      status: incoming.status || "seen",
+      seenAt: Number(incoming.seenAt) || Date.now()
+    });
+    return current.length > cap ? current.slice(current.length - cap) : current;
+  }
+  function enqueueCatalogId(queue, id) {
+    const next = String(id || "").trim();
+    if (!next) return Array.isArray(queue) ? queue : [];
+    const current = Array.isArray(queue) ? queue.slice() : [];
+    if (current.includes(next)) return current;
+    current.push(next);
+    return current;
+  }
+  function takeQueueBatch(queue, inflight, limit) {
+    const slots = Math.max(0, Math.floor(Number(limit) || 0) - Math.max(0, Math.floor(Number(inflight) || 0)));
+    const current = Array.isArray(queue) ? queue : [];
+    return { take: current.slice(0, slots), rest: current.slice(slots) };
+  }
+  function clampQueueConcurrency(value, fallback = DEFAULT_QUEUE_CONCURRENCY) {
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(1, Math.min(8, n));
+  }
+  function catalogStatusLabel(status) {
+    if (status === "queued") return "排队";
+    if (status === "running") return "处理中";
+    if (status === "done") return "已完成";
+    if (status === "error") return "失败";
+    return "已发现";
+  }
+  function isCurrentCatalogEntry(entryId, displayKey) {
+    const id = String(entryId || "").trim();
+    const key = String(displayKey || "").trim();
+    if (!id || !key) return false;
+    return key === catalogKey(id) || key === id || key.replace(/:P\d+$/i, "") === id;
+  }
+  const SESSION_CACHE_PREFIX = "zhf-session:";
+  const SESSION_MEMORY_CAP = 8;
+  const SESSION_PERSIST_CAP = 16;
+  const SESSION_RUN_CHAR_BUDGET = 18e4;
+  function sessionCacheKey(itemKey) {
+    return `${SESSION_CACHE_PREFIX}${String(itemKey || "").trim()}`;
+  }
+  function compactSession(input) {
+    const budget = input.budget ?? SESSION_RUN_CHAR_BUDGET;
+    const runs = (input.runs || []).map((run) => ({
+      ...run,
+      raw: String(run.raw || "")
+    }));
+    const total = runs.reduce((sum, run) => sum + run.raw.length, 0);
+    if (total > budget && total > 0) {
+      const scale = budget / total;
+      for (const run of runs) {
+        const keep = Math.max(2e3, Math.floor(run.raw.length * scale));
+        if (run.raw.length > keep) run.raw = `${run.raw.slice(0, keep)}
+
+…(缓存截断)`;
+      }
+    }
+    return {
+      key: String(input.key || ""),
+      updatedAt: Date.now(),
+      preprocessText: String(input.preprocessText || ""),
+      preprocessEnabled: !!input.preprocessEnabled,
+      inputView: input.inputView || "raw",
+      activeRunId: String(input.activeRunId || ""),
+      activeTaskId: String(input.activeTaskId || ""),
+      runs
+    };
+  }
+  function sessionCacheIsComplete(session) {
+    if (!session?.runs?.length) return false;
+    return session.runs.some(
+      (run) => run.status === "done" || String(run.raw || "").trim().length > 0
+    );
+  }
+  function pickSessionsToEvict(items, cap, keepKeys = []) {
+    const keep = new Set(keepKeys.filter(Boolean));
+    const overflow = items.length - cap;
+    if (overflow <= 0) return [];
+    return items.filter((item) => !keep.has(item.key)).sort((a, b) => a.updatedAt - b.updatedAt).slice(0, overflow).map((item) => item.key);
+  }
+  const ZHIHU_SOURCE = "zhihu";
+  const zhihu = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
+    __proto__: null,
+    CATALOG_CAP,
+    DEFAULT_QUEUE_CONCURRENCY,
+    SESSION_CACHE_PREFIX,
+    SESSION_MEMORY_CAP,
+    SESSION_PERSIST_CAP,
+    SESSION_RUN_CHAR_BUDGET,
+    ZHIHU_SOURCE,
+    catalogKey,
+    catalogStatusLabel,
+    clampQueueConcurrency,
+    compactSession,
+    cuesToAiText,
+    cuesToSrt,
+    cuesToTxt,
+    detectContext,
+    enqueueCatalogId,
+    extractBvid,
+    extractItemId,
+    extractUrlHints,
+    firstNonEmptyStorageValue,
+    formatClock,
+    formatSrtTimestamp,
+    isCurrentCatalogEntry,
+    itemIdFromRouteKey,
+    itemUrlFromId,
+    parseSeconds,
+    pickHintIds,
+    pickSessionsToEvict,
+    resolveSessionItemId,
+    resolveStableItemId,
+    routeItemKey,
+    routeVideoKey,
+    sessionCacheIsComplete,
+    sessionCacheKey,
+    shouldAbortAiForZhihuNavigation,
+    storageKeysFor,
+    takeQueueBatch,
+    toCues,
+    upsertCatalogEntry
+  }, Symbol.toStringTag, { value: "Module" }));
+  function parseResponseHeaders(raw) {
+    const headers = {};
+    for (const line of String(raw || "").split(/\r?\n/)) {
+      const separator = line.indexOf(":");
+      if (separator <= 0) continue;
+      headers[line.slice(0, separator).trim().toLowerCase()] = line.slice(separator + 1).trim();
+    }
+    return headers;
+  }
+  async function readFetchStream(response, onChunk, signal) {
+    if (!onChunk) {
+      return response.text();
+    }
+    if (!response.body) {
+      const text2 = await response.text();
+      if (text2) onChunk(text2);
+      return text2;
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          await reader.cancel();
+          throw new DOMException("Aborted", "AbortError");
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = decoder.decode(value, { stream: true });
+        text += chunk;
+        onChunk(chunk);
+      }
+      const tail = decoder.decode();
+      if (tail) {
+        text += tail;
+        onChunk(tail);
+      }
+      return text;
+    } catch (error) {
+      try {
+        await reader.cancel();
+      } catch {
+      }
+      throw error;
+    }
+  }
+  class FetchNetworkError extends Error {
+    cause;
+    constructor(cause) {
+      super(cause instanceof Error ? cause.message : String(cause));
+      this.name = "FetchNetworkError";
+      this.cause = cause;
+    }
+  }
+  async function fetchRequest(pageWindow, url, request = {}) {
+    let response;
+    try {
+      const fetchFn = pageWindow.fetch || fetch;
+      response = await fetchFn.call(pageWindow, url, {
+        ...request.method ? { method: request.method } : {},
+        ...request.headers ? { headers: request.headers } : {},
+        ...request.body !== void 0 ? { body: request.body } : {},
+        ...request.signal ? { signal: request.signal } : {},
+        ...request.credentials ? { credentials: request.credentials } : {},
+        ...request.cache ? { cache: request.cache } : {}
+      });
+    } catch (error) {
+      throw new FetchNetworkError(error);
+    }
+    const headers = Object.fromEntries(response.headers.entries());
+    const useStream = request.stream === true && typeof request.onChunk === "function";
+    const text = useStream ? await readFetchStream(response, request.onChunk, request.signal) : await response.text();
+    return {
+      status: response.status,
+      ok: response.ok,
+      text,
+      headers
+    };
+  }
+  function privilegedRequest(url, request = {}) {
+    if (typeof GM_xmlhttpRequest !== "function") {
+      return Promise.reject(new Error("GM_xmlhttpRequest is unavailable"));
+    }
+    if (request.signal?.aborted) {
+      return Promise.reject(new DOMException("Aborted", "AbortError"));
+    }
+    const useStream = request.stream === true && typeof request.onChunk === "function";
+    return new Promise((resolve, reject) => {
+      let lastLength = 0;
+      let settled = false;
+      const requestHandle = {};
+      const onAbort = () => {
+        try {
+          requestHandle.current?.abort?.();
+        } catch {
+        }
+        fail(new DOMException("Aborted", "AbortError"));
+      };
+      const cleanup = () => request.signal?.removeEventListener("abort", onAbort);
+      const finish = (response) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(response);
+      };
+      const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+      const emitChunk = (chunk) => {
+        if (!chunk || settled) return !settled;
+        try {
+          request.onChunk?.(chunk);
+          return true;
+        } catch (error) {
+          fail(error);
+          try {
+            requestHandle.current?.abort?.();
+          } catch {
+          }
+          return false;
+        }
+      };
+      const details = {
+        url,
+        ...request.method ? { method: request.method } : {},
+        ...request.headers ? { headers: request.headers } : {},
+        ...request.body !== void 0 ? { data: request.body } : {},
+        onload: (response) => {
+          const text = String(response.responseText || "");
+          if (useStream && text.length > lastLength) {
+            if (!emitChunk(text.slice(lastLength))) return;
+            lastLength = text.length;
+          }
+          finish({
+            status: response.status,
+            ok: response.status >= 200 && response.status < 300,
+            text,
+            headers: parseResponseHeaders(response.responseHeaders)
+          });
+        },
+        onerror: (error) => fail(error),
+        onabort: () => fail(new DOMException("Aborted", "AbortError"))
+      };
+      if (useStream) {
+        details.responseType = "text";
+        details.onprogress = (response) => {
+          const full = String(response.responseText || "");
+          if (full.length > lastLength) {
+            if (!emitChunk(full.slice(lastLength))) return;
+            lastLength = full.length;
+          }
+        };
+      }
+      request.signal?.addEventListener("abort", onAbort, { once: true });
+      requestHandle.current = GM_xmlhttpRequest(details);
+      if (settled) cleanup();
+    });
+  }
+  function mayRetryHttpFailure(request) {
+    if (request.fallback !== "network-or-http") return false;
+    const method = String(request.method || "GET").toUpperCase();
+    return method === "GET" || method === "HEAD" || method === "OPTIONS";
+  }
+  function registerShortcuts(bindings, options = {}) {
+    return registerShortcutRuntime(bindings, {
+      ...options,
+      target: document,
+      capture: true,
+      stopOnMatch: true
+    });
+  }
+  function resolvePageWindow() {
+    return typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
+  }
+  function pageHrefOf(pageWindow) {
+    try {
+      return String(pageWindow.location?.href || location.href);
+    } catch {
+      return location.href;
+    }
+  }
+  function onNavigate(listener) {
+    const pageWindow = resolvePageWindow();
+    const handle = installSpaNavigateAdapter(
+      {
+        historyWindow: pageWindow,
+        eventWindow: pageWindow,
+        documentRef: document,
+        // Prefer page/unsafeWindow location so SPA history and href stay aligned.
+        getHref: () => pageHrefOf(pageWindow),
+        pollIntervalMs: 2e3
+      },
+      listener
+    );
+    return () => handle.dispose();
+  }
+  function createUserscriptHost() {
+    const pageWindow = resolvePageWindow();
+    return {
+      storageGet: (key, fallback) => typeof GM_getValue === "function" ? GM_getValue(key, fallback) : fallback,
+      storageSet: (key, value) => {
+        if (typeof GM_setValue === "function") GM_setValue(key, value);
+      },
+      storageRemove: (key) => {
+        if (typeof GM_deleteValue === "function") GM_deleteValue(key);
+      },
+      request: async (url, request) => {
+        try {
+          const response = await fetchRequest(pageWindow, url, request);
+          if (!response.ok && mayRetryHttpFailure(request ?? {})) {
+            return privilegedRequest(url, request);
+          }
+          return response;
+        } catch (error) {
+          if (request?.signal?.aborted) throw error;
+          if (error instanceof FetchNetworkError && request?.fallback !== "never") {
+            return privilegedRequest(url, request);
+          }
+          throw error;
+        }
+      },
+      writeClipboard: async (text) => {
+        if (typeof GM_setClipboard === "function") GM_setClipboard(text);
+        else await navigator.clipboard.writeText(text);
+      },
+      addStyle: (css) => {
+        if (typeof GM_addStyle === "function") {
+          GM_addStyle(css);
+          return;
+        }
+        const style = document.createElement("style");
+        style.textContent = css;
+        document.head.appendChild(style);
+      },
+      pageWindow,
+      pageHref: () => pageHrefOf(pageWindow),
+      registerShortcuts,
+      onNavigate,
+      hubAvailable: async () => false,
+      hubSend: async () => {
+        throw new Error("Local Hub 尚未启用");
+      }
+    };
+  }
+  const host = createUserscriptHost();
+  const runtime = createUserscriptRuntime(host);
+  const SubBatchMonorepo = {
+    version: "6.9.18",
+    runtime,
+    host,
+    /** Entire pure core namespace — preferred bridge target. */
+    core,
+    zhihu,
+    bilibili: zhihu,
+    schemas,
+    detectContext(href, hints) {
+      return detectContext(href ?? runtime.page.href(), hints);
+    },
+    extractBvid,
+    extractUrlHints,
+    routeVideoKey,
+    renderPromptTemplate,
+    splitCuesForPreprocess,
+    stitchPreprocessChunks,
+    preprocessCacheKey,
+    // ── export + library (also on core.* ; aliases for clarity) ──
+    safePathSegment,
+    joinFileName,
+    resolveSeriesTitle,
+    resolvePartLabel,
+    resolveSubtitleFileStem,
+    resolveExportFolderName,
+    buildSubtitleExportRelativePath,
+    buildSubtitleExportIndexPath,
+    buildVideoShortUrl,
+    upsertVideoExportIndex,
+    upsertExportIndexMap,
+    upsertCollectionExportIndex,
+    upsertIndexForExportItem,
+    resolveIndexVideoTitle,
+    normalizeExportItem,
+    renderExportIndexMd,
+    parseExportIndexMd,
+    buildUpFolderLabel,
+    buildCollectionShortUrl,
+    buildLibraryRenderNodes,
+    resolveLibraryGroupKey,
+    resolveLibraryFolderLabel,
+    attachSelectionGroupMeta,
+    attachCollectionGroupMeta,
+    attachUserSpaceGroupMeta,
+    attachSpaceLooseVideosMeta,
+    applySpaceCollectionMembership,
+    countSpaceCollectionMatches,
+    applyUgcSeasonToItem,
+    applyUgcSeasonToItems,
+    buildGroupMetaPatches,
+    applyGroupMetaPatchToItems,
+    mergeGroupFields,
+    setGroupSelection,
+    resolveSpaceGroupKey,
+    resolveFolderSegments,
+    resolveExportFolderSegments,
+    suggestCaptureMode,
+    shortcutCommands: SHORTCUT_COMMANDS,
+    shouldIgnoreShortcutEvent
+  };
+  exports.SubBatchMonorepo = SubBatchMonorepo;
+  exports.host = host;
+  exports.runtime = runtime;
+  Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
+  return exports;
+})({});
+
+// ---- SubBatch maintained full-feature compatibility runtime ----
+
 /**
+ * v6.9.13 — 后台最多 10 路并行：空位自动接下帖；每篇仍是预处理 → Mermaid → HTML。
+ * v6.9.12 — 正文字号默认 14px；后台按帖子顺序一篇接一篇：预处理 → Mermaid → HTML。
+ * v6.9.11 — Shift+滚轮在 Mermaid 图上左右滑动，不再被后处理画布截走。
+ * v6.9.10 — AI 处理字幕 / 全 Mermaid 学习图谱 / HTML 阅读页照抄 Bili 卡片、图谱卡和 Folio 壳。
+ * v6.9.9 — 按篇分配缓存：内存 LRU + IndexedDB，命中不重跑预处理/后处理。
+ * v6.9.8 — 知环显示按钮改为绿色；后处理滚轮不再被 Mermaid 卡片卡住。
+ * v6.9.7 — 知环显示高亮当前篇；关着面板等同 Ctrl+B 打开，开着只切篇；后台队列强制预处理+后处理整条跑完。
+ * v6.9.6 — 滚动发现目录 + 知环显示 + 后台限并发队列；滚走不再拆上一篇结果。
+ * v6.9.5 — 处理方案里添加/移除模型不再把抽屉和页面弹回顶部。
+ * v6.9.4 — LLM 配置双写 GM + localStorage，改完即存；重装脚本不再丢模型。
  * v6.9.3 — 流程后处理 LLM 改为有序队列：编号 + 拖拽排序，运行顺序与队列一致。
  * v6.9.2 — 流程抽屉与工作台对齐：预处理 / 对话 / 后处理。
  * v6.9.1 — 对话增加字幕上下文压缩与旧轮记忆压缩；超长不再只砍开头。
@@ -211,7 +2715,7 @@
   const KNOWLEDGE_SELECTION_MIN = 2;
   const KNOWLEDGE_SELECTION_MAX = 1200;
   const PREPROCESS_CACHE_TTL_MS = 30 * 24 * 60 * 60_000;
-  const PREPROCESS_DEFAULT_CONCURRENCY = 6;
+  const PREPROCESS_DEFAULT_CONCURRENCY = 10;
   const PREPROCESS_DEFAULT_TARGET_MINUTES = 8;
   const PREPROCESS_DEFAULT_OVERLAP_SECONDS = 30;
   const PREPROCESS_DEFAULT_MAX_CHARS = 24000;
@@ -2980,7 +5484,7 @@
     activeKnowledgePromptId: "", // Knowledge Drill-down prompt
     preprocessEnabled: loadPreprocessEnabledSetting(),
     preprocessModelId: String(storageGet(PREPROCESS_MODEL_STORE_KEY, "") || ""),
-    preprocessConcurrency: loadBoundedNumberSetting(PREPROCESS_CONCURRENCY_STORE_KEY, PREPROCESS_DEFAULT_CONCURRENCY, 1, 8),
+    preprocessConcurrency: loadBoundedNumberSetting(PREPROCESS_CONCURRENCY_STORE_KEY, PREPROCESS_DEFAULT_CONCURRENCY, 1, 10),
     preprocessTargetMinutes: loadBoundedNumberSetting(PREPROCESS_TARGET_MINUTES_STORE_KEY, PREPROCESS_DEFAULT_TARGET_MINUTES, 2, 30),
     preprocessOverlapSeconds: loadBoundedNumberSetting(PREPROCESS_OVERLAP_SECONDS_STORE_KEY, PREPROCESS_DEFAULT_OVERLAP_SECONDS, 0, 120),
     preprocessMaxChars: loadBoundedNumberSetting(PREPROCESS_MAX_CHARS_STORE_KEY, PREPROCESS_DEFAULT_MAX_CHARS, 8000, 60000),
@@ -3124,7 +5628,7 @@
       aiStage: "preprocess", // preprocess | chat | postprocess
       settingsTab: "prompt", // prompt | llm | shortcuts | appearance
       promptStage: "preprocess", // preprocess | postprocess | knowledge
-      noteFont: 17,
+      noteFont: 14,
       ctpFlavor: DEFAULT_CTP_FLAVOR, // latte | frappe | macchiato | mocha
       // Knowledge layout: AI rail width + workspace Navigator width only.
       knowledgeRailW: 400,
@@ -3186,7 +5690,7 @@
         aiStage: ["preprocess", "chat", "postprocess"].includes(o.aiStage) ? o.aiStage : "preprocess",
         settingsTab: ["prompt", "llm", "shortcuts", "appearance"].includes(o.settingsTab) ? o.settingsTab : "prompt",
         promptStage: ["preprocess", "postprocess", "knowledge"].includes(o.promptStage) ? o.promptStage : "preprocess",
-        noteFont: Math.max(NOTE_FONT_MIN, Math.min(NOTE_FONT_MAX, Number(o.noteFont) || 17)),
+        noteFont: Math.max(NOTE_FONT_MIN, Math.min(NOTE_FONT_MAX, Number(o.noteFont) || 14)),
         ctpFlavor: normalizeCtpFlavor(o.ctpFlavor ?? d.ctpFlavor),
         knowledgeRailW: clampKnowledgeRailW(o.knowledgeRailW ?? d.knowledgeRailW, w),
         // Migrate old list width → navigator width if present.
@@ -3218,7 +5722,7 @@
           aiStage: state.ui.aiStage || "preprocess",
           settingsTab: state.ui.settingsTab || "prompt",
           promptStage: state.ui.promptStage || "preprocess",
-          noteFont: state.ui.noteFont || 17,
+          noteFont: state.ui.noteFont || 14,
           ctpFlavor: normalizeCtpFlavor(state.ui.ctpFlavor),
           knowledgeRailW: clampKnowledgeRailW(state.ui.knowledgeRailW, state.ui.w),
           knowledgeNavW: clampKnowledgeNavW(state.ui.knowledgeNavW, state.ui.w),
@@ -3263,7 +5767,7 @@
         width: 0;
         height: 0;
         z-index: 2147483646;
-        --bsb-note-font: 17px;
+        --bsb-note-font: 14px;
         font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI",
           "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
         font-size: 12px;
@@ -6529,7 +9033,7 @@
       ? ui.sizePreset
       : panelSizeClassFromWidth(ui.w);
     root.setAttribute("data-panel-size", panelSizeClass);
-    root.style.setProperty("--bsb-note-font", `${Math.max(NOTE_FONT_MIN, Math.min(NOTE_FONT_MAX, Number(ui.noteFont) || 17))}px`);
+    root.style.setProperty("--bsb-note-font", `${Math.max(NOTE_FONT_MIN, Math.min(NOTE_FONT_MAX, Number(ui.noteFont) || 14))}px`);
     root.querySelectorAll('[data-act="panel-size"]').forEach((button) => {
       const active = isPanelSizePreset(ui.sizePreset) && button.dataset.size === ui.sizePreset;
       button.classList.toggle("active", active);
@@ -7508,7 +10012,7 @@
       }
       const preConcurrency = e.target.closest?.("[data-flow-preconcurrency]");
       if (preConcurrency) {
-        state.preprocessConcurrency = saveBoundedNumberSetting(PREPROCESS_CONCURRENCY_STORE_KEY, preConcurrency.value, PREPROCESS_DEFAULT_CONCURRENCY, 1, 8);
+        state.preprocessConcurrency = saveBoundedNumberSetting(PREPROCESS_CONCURRENCY_STORE_KEY, preConcurrency.value, PREPROCESS_DEFAULT_CONCURRENCY, 1, 10);
         return;
       }
       const preTargetMinutes = e.target.closest?.("[data-flow-pretarget-minutes]");
@@ -9355,7 +11859,7 @@
     }
     if (act === "ai-font-dec" || act === "ai-font-inc") {
       const delta = act === "ai-font-inc" ? 1 : -1;
-      const current = Number(state.ui?.noteFont || 17);
+      const current = Number(state.ui?.noteFont || 14);
       const next = Math.max(NOTE_FONT_MIN, Math.min(NOTE_FONT_MAX, current + delta));
       if (state.ui) state.ui.noteFont = next;
       ensurePanel().style.setProperty("--bsb-note-font", `${next}px`);
@@ -12811,7 +15315,7 @@
           <div class="bsb-flow-grid">
             <div class="bsb-flow-field"><span class="bsb-flow-label">Prompt</span>${flowSelectHtml("data-flow-preprompt", preOptions || '<option value="">没有预处理 Prompt</option>', !state.preprocessEnabled)}</div>
             <div class="bsb-flow-field"><span class="bsb-flow-label">LLM</span>${flowSelectHtml("data-flow-premodel", preModelOptions || '<option value="">没有可用 LLM</option>', !state.preprocessEnabled)}</div>
-            <div class="bsb-flow-field"><span class="bsb-flow-label">全局并发</span>${flowStepperHtml("data-flow-preconcurrency", state.preprocessConcurrency, 1, 8, 1, "", !state.preprocessEnabled)}</div>
+            <div class="bsb-flow-field"><span class="bsb-flow-label">全局并发</span>${flowStepperHtml("data-flow-preconcurrency", state.preprocessConcurrency, 1, 10, 1, "", !state.preprocessEnabled)}</div>
             <div class="bsb-flow-field"><span class="bsb-flow-label">目标块时长</span>${flowStepperHtml("data-flow-pretarget-minutes", state.preprocessTargetMinutes, 2, 30, 1, "分钟", !state.preprocessEnabled)}</div>
           </div>
           <details class="bsb-flow-advanced">
@@ -13091,10 +15595,7 @@
     if (state.aiActiveRunId) await selectAiRun(state.aiActiveRunId);
     setStatus(`正在重新生成全部 ${state.aiRunOrder.length} 个产物版本 · 不重复运行输入整理…`);
 
-    await Promise.allSettled(state.aiRunOrder.map((id) => {
-      const run = state.aiRuns.get(id);
-      return runAiProfile(run, state.aiSessionInput.vars, run.promptProfile, state.aiSessionInput.commonMeta);
-    }));
+    await runAiPostprocessRuns(state.aiRunOrder, state.aiSessionInput.vars, state.aiSessionInput.commonMeta);
     if (sessionId === state.aiSessionSeq) summarizeAiRuns("全部模型重新生成结束");
   }
 
@@ -15003,7 +17504,7 @@ body{padding:48px 20px 80px}
 
   function currentPreprocessSettings() {
     return {
-      concurrency: Math.min(8, Math.max(1, Number(state.preprocessConcurrency) || PREPROCESS_DEFAULT_CONCURRENCY)),
+      concurrency: Math.min(10, Math.max(1, Number(state.preprocessConcurrency) || PREPROCESS_DEFAULT_CONCURRENCY)),
       targetMinutes: Math.min(30, Math.max(2, Number(state.preprocessTargetMinutes) || PREPROCESS_DEFAULT_TARGET_MINUTES)),
       overlapSeconds: Math.min(120, Math.max(0, Number(state.preprocessOverlapSeconds) || 0)),
       maxChars: Math.min(60000, Math.max(8000, Number(state.preprocessMaxChars) || PREPROCESS_DEFAULT_MAX_CHARS)),
@@ -15496,6 +17997,13 @@ body{padding:48px 20px 80px}
     return run;
   }
 
+  async function runAiPostprocessRuns(runIds, vars, commonMeta) {
+    await Promise.allSettled((runIds || []).map((id) => {
+      const run = state.aiRuns.get(id);
+      return run ? runAiProfile(run, vars, run.promptProfile, commonMeta) : Promise.resolve();
+    }));
+  }
+
   async function doAiAnalyze(options = {}) {
     const automatic = !!options.automatic;
     if (state.aiBusy) {
@@ -15668,10 +18176,7 @@ body{padding:48px 20px 80px}
       if (currentAiWorkbenchStage() === "preprocess") await renderPreprocessCanvas();
       setStatus(`开始生成 · ${taskPlans.length} 个产物 · ${state.aiRunOrder.length} 个版本 · ${ready.length} 条字幕${cut.truncated ? " · 输入已截断" : ""}`);
 
-      await Promise.allSettled(state.aiRunOrder.map((id) => {
-        const run = state.aiRuns.get(id);
-        return runAiProfile(run, vars, run.promptProfile, commonMeta);
-      }));
+      await runAiPostprocessRuns(state.aiRunOrder, vars, commonMeta);
       if (sessionId === state.aiSessionSeq) summarizeAiRuns("全部产物生成结束");
     } catch (error) {
       const message = String(error?.message || error);
@@ -16575,6 +19080,22 @@ body{padding:48px 20px 80px}
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
   // 知环 adapter — 整份保留 Bili SubBatch 6.8.1 产品体，只换采集与路由。
   // 内部仍用 item.bvid 当主键（值是 answer_ / article_ / pin_），字幕 cue 由段落充当。
   // 后声明覆盖同名 function（IIFE 内后写胜出）。
@@ -16582,6 +19103,131 @@ body{padding:48px 20px 80px}
 
   const ZHF_BTN = "zhf-item-btn";
   const ZHF_CRAWL_KEY = "zhihuan.crawl";
+
+  function zhfStorageKeys(key) {
+    const k = String(key || "");
+    if (!k) return [];
+    const keys = [k];
+    if (k.startsWith("zhihuan-")) keys.push(`bili-subbatch-${k.slice(8)}`);
+    if (k.startsWith("bili-subbatch-")) keys.push(`zhihuan-${k.slice(14)}`);
+    return [...new Set(keys)];
+  }
+
+  function storageGet(key, fallback) {
+    for (const k of zhfStorageKeys(key)) {
+      try {
+        if (typeof GM_getValue === "function") {
+          const gm = GM_getValue(k, null);
+          if (gm != null && gm !== "") return gm;
+        }
+      } catch { /* try local */ }
+      try {
+        const local = localStorage.getItem(k);
+        if (local != null && local !== "") return local;
+      } catch { /* next key */ }
+    }
+    return fallback;
+  }
+
+  function storageSet(key, value) {
+    const text = value == null ? "" : String(value);
+    for (const k of zhfStorageKeys(key)) {
+      try {
+        if (typeof GM_setValue === "function") GM_setValue(k, text);
+      } catch { /* keep local copy */ }
+      try {
+        localStorage.setItem(k, text);
+      } catch { /* quota / private mode */ }
+    }
+  }
+
+  function zhfStripPage(key) {
+    return String(key || "").replace(/:P\d+$/i, "");
+  }
+
+  function zhfPinItemId(id) {
+    const clean = extractBvid(id) || zhfStripPage(id);
+    if (clean) state.zhfPinnedItemId = clean;
+    return String(state.zhfPinnedItemId || "");
+  }
+
+  function zhfGenerationLive() {
+    return !!(
+      state.aiBusy
+      || state.studioBusy
+      || state.preprocessRun?.busy
+      || (typeof anyAiRunBusy === "function" && anyAiRunBusy())
+    );
+  }
+
+  function zhfSessionBoundId() {
+    if (zhfGenerationLive()) {
+      const fromInput = String(state.aiSessionInput?.vars?.bvid || "").split(",")[0].trim();
+      if (fromInput) return extractBvid(fromInput) || fromInput;
+      if (state.autoAnalyzeKey) return zhfStripPage(state.autoAnalyzeKey);
+    }
+    if (state.autoAnalyzePendingKey) return zhfStripPage(state.autoAnalyzePendingKey);
+    return "";
+  }
+
+  function zhfFocusedCardId() {
+    const expanded = document.querySelector(
+      ".AnswerItem .RichContent:not(.is-collapsed), .AnswerItem.is-expanded, .ArticleItem .RichContent:not(.is-collapsed)",
+    );
+    const card = expanded?.closest?.(".AnswerItem, .ArticleItem, .PinItem, .ContentItem")
+      || document.querySelector(".AnswerItem, .ArticleItem, .PinItem");
+    if (!card) return "";
+    const packed = zhfPackCard(card);
+    return packed.bvid || "";
+  }
+
+  function zhfShouldAbortForHref(prevHref, nextHref, lastKey) {
+    const nextId = extractBvid(nextHref);
+    if (!nextId) return false;
+    const prevId = extractBvid(prevHref);
+    const prevKey = prevId ? routeVideoKey(prevId, 1) : String(lastKey || "");
+    return routeVideoKey(nextId, 1) !== prevKey;
+  }
+
+  function zhfPostprocessKind(run, text) {
+    if (state.aiViewingPreprocess) return "markdown";
+    if (typeof currentAiWorkbenchStage === "function" && currentAiWorkbenchStage() !== "postprocess") {
+      return "markdown";
+    }
+    const id = String(run?.promptId || "");
+    const name = String(run?.promptName || "");
+    if (id === DEFAULT_HTML_FOLIO_PROMPT_ID || /html-reading-folio/i.test(id)) return "folio";
+    if (id === DEFAULT_PROMPT_ID || /mermaid-learning-map/i.test(id)) return "mermaid";
+    if (/html|阅读页|folio/i.test(name) && !/mermaid/i.test(name)) return "folio";
+    if (/mermaid|图谱/i.test(name)) return "mermaid";
+    const raw = String(text || "");
+    if (/```mermaid\s*\n/i.test(raw) && !/```html\s*\n/i.test(raw)) return "markdown";
+    if (/<article\b[^>]*class=(["'])[^"']*\bbsb-folio\b/i.test(raw) || /```html\s*\n[\s\S]*bsb-folio/i.test(raw)) {
+      return "folio";
+    }
+    return "markdown";
+  }
+
+  function zhfPaintToken() {
+    return [
+      typeof currentAiWorkbenchStage === "function" ? currentAiWorkbenchStage() : "",
+      state.aiViewingPreprocess ? "pre" : "post",
+      state.aiActiveRunId || "",
+    ].join("|");
+  }
+
+  function resetAiCanvasRender() {
+    // 后处理分栏自己管生命周期。切标签绝不能 bump 全局 renderEpoch，
+    // 否则另一路 mermaid 队列会整表作废，然后卡在 ensureMermaid 上。
+    if (state.aiPaintTimer) {
+      clearTimeout(state.aiPaintTimer);
+      state.aiPaintTimer = 0;
+    }
+    if (state.aiPaintRaf) {
+      cancelAnimationFrame(state.aiPaintRaf);
+      state.aiPaintRaf = 0;
+    }
+  }
 
   function extractBvid(text) {
     if (!text) return "";
@@ -16862,19 +19508,12 @@ body{padding:48px 20px 80px}
   }
 
   function zhfResolveItemId() {
+    if (state.zhfDisplayKey) return zhfStripPage(state.zhfDisplayKey);
     const fromUrl = extractBvid(location.href);
     if (fromUrl) return fromUrl;
-    const ctx = detectContext(location.href);
-    if (ctx?.bvid) return String(ctx.bvid);
-    const expanded = document.querySelector(
-      ".AnswerItem .RichContent:not(.is-collapsed), .AnswerItem.is-expanded, .ArticleItem .RichContent:not(.is-collapsed)",
-    );
-    const card = expanded?.closest?.(".AnswerItem, .ArticleItem, .PinItem, .ContentItem")
-      || document.querySelector(".AnswerItem, .ArticleItem, .PinItem");
-    if (card) {
-      const packed = zhfPackCard(card);
-      if (packed.bvid) return packed.bvid;
-    }
+    const bound = zhfSessionBoundId();
+    if (bound) return bound;
+    if (state.zhfPinnedItemId) return String(state.zhfPinnedItemId);
     if (state.transcriptItem?.bvid) return String(state.transcriptItem.bvid);
     const selected = (state.items || []).find((it) => it.selected && it.bvid && it.subStatus === "ok");
     if (selected?.bvid) return String(selected.bvid);
@@ -16890,7 +19529,37 @@ body{padding:48px 20px 80px}
   }
 
   function currentRouteVideoKey() {
+    if (state.autoCaptureKey && !state.autoCaptureAbortController?.signal?.aborted) {
+      const urlId = extractBvid(location.href);
+      if (!urlId || routeVideoKey(urlId, 1) === state.autoCaptureKey) {
+        return state.autoCaptureKey;
+      }
+    }
     return currentRouteVideoRef()?.key || "";
+  }
+
+  function currentInputPreviewText(kind) {
+    const input = state.aiSessionInput;
+    if (kind === "processed") {
+      return String(input?.vars?.processedSubtitle || state.preprocessRun?.text || "");
+    }
+    if (input?.vars?.rawSubtitle) return String(input.vars.rawSubtitle);
+    const id = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
+    const byId = id
+      ? ((state.items || []).find((it) => it.bvid === id)
+        || (state.transcriptItem?.bvid === id ? state.transcriptItem : null))
+      : null;
+    const current = byId
+      || state.transcriptItem
+      || (state.items || []).find((it) => it.subStatus === "ok" && it.data?.length)
+      || null;
+    if (current?.data?.length) {
+      return typeof buildSubtitlePayload === "function"
+        ? buildSubtitlePayload([current])
+        : String(current.data.map((cue) => cue.content || "").join("\n"));
+    }
+    const ready = (typeof selectedItems === "function" ? selectedItems() : []).filter((it) => it.subStatus === "ok" && it.data?.length);
+    return ready.length && typeof buildSubtitlePayload === "function" ? buildSubtitlePayload(ready) : "";
   }
 
   function zhfSessionRouteKey() {
@@ -16952,36 +19621,608 @@ body{padding:48px 20px 80px}
 
   function onMaybeNavigate() {
     const href = location.href;
-    const nextRef = currentRouteVideoRef();
-    let nextVideoKey = nextRef?.key || "";
     const hrefChanged = href !== lastHref;
-    if (!nextVideoKey && lastRouteVideoKey) nextVideoKey = lastRouteVideoKey;
-    const videoChanged = !!nextVideoKey && nextVideoKey !== lastRouteVideoKey;
-    if (!hrefChanged && !videoChanged) return;
+    const explicitAbort = zhfShouldAbortForHref(lastHref, href, lastRouteVideoKey);
+    if (!hrefChanged && !explicitAbort) return;
     lastHref = href;
-    if (videoChanged) {
-      persistStudioChat(lastRouteVideoKey || zhfSessionRouteKey());
-      lastRouteVideoKey = nextVideoKey;
-      state.autoCaptureAbortController?.abort();
-      clearTimeout(state.autoAnalyzeTimer);
-      state.autoAnalyzePendingKey = "";
-      state.autoAnalyzeKey = "";
-      abortAiForAutoNavigation(nextVideoKey);
-      state.transcriptVideoAbort?.abort();
-      state.transcriptSwitchAbort?.abort();
-      state.transcriptActiveCueIndex = -1;
-      state.transcriptQuery = "";
-      state.transcriptFilteredIndexes = null;
-      state.transcriptItemKey = nextVideoKey;
-      state.transcriptItem = (state.items || []).find((it) => routeVideoKey(it.bvid, it.page || 1) === nextVideoKey) || null;
-      const transcriptSearch = document.getElementById(PANEL_ID)?.querySelector('[data-role="transcript-search"]');
-      if (transcriptSearch) transcriptSearch.value = "";
+    if (!explicitAbort) {
+      // URL 丢掉 /answer/id、query/hash 抖动、或展开另一张卡片：不打断进行中的传入/生成。
+      const keepId = extractBvid(href) || zhfResolveItemId();
+      if (keepId) {
+        lastRouteVideoKey = routeVideoKey(keepId, 1);
+        zhfPinItemId(keepId);
+      }
       refreshContextUI();
-      renderTranscriptPanel();
-      if (nextVideoKey) scheduleAutoCapture("route-change");
       return;
     }
+    const nextId = extractBvid(href);
+    const nextVideoKey = nextId ? routeVideoKey(nextId, 1) : "";
+    persistStudioChat(lastRouteVideoKey || zhfSessionRouteKey());
+    lastRouteVideoKey = nextVideoKey;
+    zhfPinItemId(nextId);
+    if (nextId) zhfRequestDisplay(nextId, { fromUrl: true });
     refreshContextUI();
+  }
+
+  function zhfSameItemKey(left, right) {
+    return routeVideoKey(zhfStripPage(left) || left, 1) === routeVideoKey(zhfStripPage(right) || right, 1);
+  }
+
+  function scheduleAutoAnalyze(item, captureKey) {
+    const id = item?.bvid || zhfStripPage(captureKey);
+    if (!id) return;
+    zhfDiscoverRecord({
+      id,
+      title: item?.title || "",
+      author: item?.author || "",
+      url: item?.url || "",
+      kind: item?.part || item?.zhfType || "answer",
+    }, { enqueue: !!state.autoAnalyzeEnabled });
+  }
+
+  function rememberTranscriptItem(item, opts = {}) {
+    if (!item) return null;
+    state.transcriptItem = item;
+    state.transcriptItemKey = routeVideoKey(item.bvid, item.page || 1);
+    if (opts.pin) zhfPinItemId(item.bvid);
+    return item;
+  }
+
+  function zhfEscape(text) {
+    return typeof escapeHtml === "function" ? escapeHtml(text) : String(text || "")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function zhfSanitizeReadingHtml(html) {
+    return String(html || "")
+      .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+      .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+      .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, "")
+      .replace(/on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      .replace(/javascript:/gi, "");
+  }
+
+  function zhfSplitMermaidDocument(text) {
+    const raw = String(text || "").replace(/\r\n/g, "\n");
+    const title = (raw.match(/^#\s+(.+)$/m) || [])[1]?.trim() || "";
+    const sections = [];
+    const fenceRe = /```mermaid\s*\n([\s\S]*?)```/gi;
+    let lastIndex = 0;
+    let match = fenceRe.exec(raw);
+    let index = 0;
+    while (match) {
+      const before = raw.slice(lastIndex, match.index);
+      const headingMatch = before.match(/##\s+(.+)\s*$/m);
+      const heading = headingMatch?.[1]?.trim() || `图 ${index + 1}`;
+      const prose = before.replace(/##\s+.+\s*$/m, "").replace(/^#\s+.+$/m, "").trim();
+      sections.push({ heading, mermaid: String(match[1] || "").trim(), prose });
+      lastIndex = match.index + match[0].length;
+      index += 1;
+      match = fenceRe.exec(raw);
+    }
+    const tail = raw.slice(lastIndex).trim();
+    if (!sections.length) {
+      return { title, sections: [{ heading: title || "后处理", mermaid: "", prose: raw.trim() }] };
+    }
+    if (tail) {
+      const last = sections[sections.length - 1];
+      last.prose = [last.prose, tail].filter(Boolean).join("\n\n");
+    }
+    return { title, sections };
+  }
+
+  function zhfEnsureShell() {
+    const md = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]');
+    if (!md) return null;
+    let panes = md.querySelector('[data-role="zhf-panes"]');
+    if (!panes) {
+      panes = document.createElement("div");
+      panes.dataset.role = "zhf-panes";
+      panes.className = "zhf-panes";
+      md.appendChild(panes);
+    }
+    return {
+      md,
+      content: md.querySelector('[data-role="ai-content"]'),
+      panes,
+    };
+  }
+
+  function zhfSyncShell() {
+    const shell = zhfEnsureShell();
+    if (!shell) return null;
+    const post = currentAiWorkbenchStage() === "postprocess" && !state.aiViewingPreprocess;
+    if (shell.content) shell.content.hidden = !!post;
+    shell.panes.hidden = !post;
+    return shell;
+  }
+
+  function zhfGetPane(runId) {
+    const shell = zhfEnsureShell();
+    if (!shell || !runId) return null;
+    const id = String(runId);
+    const safeId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id.replace(/"/g, "");
+    let pane = shell.panes.querySelector(`[data-zhf-pane="${safeId}"]`);
+    if (!pane) {
+      pane = document.createElement("article");
+      pane.className = "zhf-pane";
+      pane.dataset.zhfPane = id;
+      shell.panes.appendChild(pane);
+    }
+    return pane;
+  }
+
+  function zhfShowPane(runId) {
+    const shell = zhfSyncShell();
+    if (!shell) return;
+    const id = String(runId || "");
+    const empty = shell.panes.querySelector("[data-zhf-empty]");
+    if (empty) empty.hidden = true;
+    let active = null;
+    shell.panes.querySelectorAll("[data-zhf-pane]").forEach((pane) => {
+      const on = pane.dataset.zhfPane === id;
+      pane.classList.toggle("is-active", on);
+      pane.hidden = !on;
+      if (on) active = pane;
+    });
+    if (active?._zhfMermaidBlocks?.length) {
+      zhfScheduleMermaid(active, active._zhfMermaidBlocks, shell.md);
+    }
+  }
+
+  function zhfShowTaskEmpty(task) {
+    const shell = zhfSyncShell();
+    if (!shell) return;
+    shell.panes.querySelectorAll("[data-zhf-pane]").forEach((pane) => {
+      pane.classList.remove("is-active");
+      pane.hidden = true;
+    });
+    let empty = shell.panes.querySelector("[data-zhf-empty]");
+    if (!empty) {
+      empty = document.createElement("div");
+      empty.dataset.zhfEmpty = "1";
+      empty.className = "zhf-pane is-active";
+      shell.panes.appendChild(empty);
+    }
+    empty.hidden = false;
+    empty.classList.add("is-active");
+    empty.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◇</div><strong>${zhfEscape(task ? taskDisplayName(task) : "后处理")}</strong><span>这个产物还没有运行结果。点击“运行”生成。</span></div>`;
+  }
+
+  function zhfPaneHash(run) {
+    const raw = String(run?.raw || "");
+    return `${run?.status || ""}:${run?.busy ? "1" : "0"}:${raw.length}:${raw.slice(-96)}`;
+  }
+
+  function zhfWriteStream(pane, text, busy) {
+    let pre = pane.querySelector(":scope > .zhf-stream");
+    if (!pre) {
+      pane.replaceChildren();
+      pre = document.createElement("pre");
+      pre.className = "zhf-stream";
+      pane.appendChild(pre);
+    }
+    pre.textContent = String(text || "正在等待模型返回…");
+    let caret = pane.querySelector(":scope > .zhf-caret");
+    if (busy && !caret) {
+      caret = document.createElement("span");
+      caret.className = "zhf-caret bsb-ai-caret";
+      caret.setAttribute("aria-hidden", "true");
+      pane.appendChild(caret);
+    } else if (!busy && caret) caret.remove();
+    pane.dataset.hydrated = "0";
+  }
+
+  function zhfMountFolio(pane, run, source) {
+    const box = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]');
+    pane.replaceChildren();
+    if (typeof mountHtmlFolio === "function") {
+      try {
+        mountHtmlFolio(pane, source, box);
+      } catch (error) {
+        const wrap = document.createElement("article");
+        wrap.className = "bsb-folio";
+        wrap.innerHTML = `<p>${zhfEscape(String(error?.message || error))}</p>`;
+        pane.appendChild(wrap);
+      }
+    } else {
+      const wrap = document.createElement("article");
+      wrap.className = "bsb-folio";
+      wrap.innerHTML = zhfSanitizeReadingHtml(source) || `<p>${zhfEscape(source || "空阅读页")}</p>`;
+      pane.appendChild(wrap);
+    }
+    pane.dataset.kind = "folio";
+    pane.dataset.hydrated = "1";
+    pane.dataset.renderedHash = zhfPaneHash(run);
+  }
+
+  function zhfScheduleMermaid(host, blocks, scrollRoot) {
+    const nodes = Array.from(host?.querySelectorAll?.(".mermaid[data-bsb-m]") || []);
+    if (!nodes.length || typeof renderMermaidNode !== "function") return;
+    if (host._zhfMermaidIo) {
+      try { host._zhfMermaidIo.disconnect(); } catch { /* ignore */ }
+    }
+    const epoch = state.renderEpoch;
+    const renderOne = (node) => {
+      const idx = Number(node.dataset.bsbM);
+      void renderMermaidNode(node, blocks[idx] || "", idx, epoch);
+    };
+    if (typeof IntersectionObserver === "function") {
+      host._zhfMermaidIo = new IntersectionObserver((entries, observer) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          observer.unobserve(entry.target);
+          renderOne(entry.target);
+        }
+      }, { root: scrollRoot || null, rootMargin: "320px 0px", threshold: 0.01 });
+      nodes.forEach((node) => {
+        if (node.dataset.bsbState === "done" && node.querySelector("svg, .bsb-mermaid-card")) return;
+        node.dataset.bsbState = "pending";
+        host._zhfMermaidIo.observe(node);
+      });
+    } else {
+      nodes.forEach(renderOne);
+    }
+  }
+
+  async function zhfMountBilibiliMarkdown(pane, run, source) {
+    const seq = pane.dataset.paintSeq;
+    const box = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]');
+    const originalSource = String(source || "");
+    const text = typeof sanitizeMermaidTimestampCitationsInMarkdown === "function"
+      ? sanitizeMermaidTimestampCitationsInMarkdown(originalSource)
+      : originalSource;
+    try { await ensureMarkdownCore(); } catch { /* marked / DOMPurify optional */ }
+    if (typeof hasMathSyntax === "function" && hasMathSyntax(text)) {
+      try { await ensureKatex(); } catch { /* math optional */ }
+    }
+    if (seq && pane.dataset.paintSeq !== seq) return;
+    const prepared = typeof prepareMarkdownMath === "function"
+      ? prepareMarkdownMath(text)
+      : { md: text, maths: [] };
+    const mermaidBlocks = [];
+    const esc = typeof escapeHtml === "function" ? escapeHtml : zhfEscape;
+    const md2 = String(prepared.md || "").replace(/```mermaid\s*\n([\s\S]*?)```/gi, (_, code) => {
+      const i = mermaidBlocks.length;
+      mermaidBlocks.push(String(code || "").trim());
+      return `\n\n<div class="mermaid" data-bsb-m="${i}">${esc(String(code || "").trim())}</div>\n\n`;
+    });
+    let html;
+    try {
+      html = typeof marked !== "undefined" && marked.parse ? marked.parse(md2) : simpleMarkdownFallback(md2);
+    } catch {
+      html = typeof simpleMarkdownFallback === "function" ? simpleMarkdownFallback(md2) : `<pre>${esc(md2)}</pre>`;
+    }
+    if (prepared.maths?.length && typeof replaceMathPlaceholders === "function") {
+      html = replaceMathPlaceholders(html, prepared.maths, katexToHtml);
+    }
+    if (typeof sanitizeRenderedHtml === "function") html = sanitizeRenderedHtml(html);
+    pane.innerHTML = html || `<p>${esc(text || "空产物")}</p>`;
+    pane.querySelectorAll("a[href]").forEach((a) => {
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+    });
+    try { if (typeof linkifyTimestamps === "function") linkifyTimestamps(pane); } catch { /* ignore */ }
+    try { if (typeof buildToc === "function") buildToc(pane); } catch { /* ignore */ }
+    pane._zhfMermaidBlocks = mermaidBlocks;
+    if (mermaidBlocks.length) zhfScheduleMermaid(pane, mermaidBlocks, box);
+    if (typeof hasCodeSyntax === "function" && hasCodeSyntax(text) && typeof enhanceCodeBlocks === "function") {
+      try { await enhanceCodeBlocks(pane, state.renderEpoch); } catch { /* ignore */ }
+    }
+    if (seq && pane.dataset.paintSeq !== seq) return;
+    pane.dataset.kind = mermaidBlocks.length ? "mermaid" : "markdown";
+    pane.dataset.hydrated = "1";
+    pane.dataset.renderedHash = zhfPaneHash(run);
+    pane.dataset.zhfRun = String(run?.id || "");
+  }
+
+  function zhfMountMermaidFallback(pane, run, source) {
+    pane.dataset.paintSeq = String((Number(pane.dataset.paintSeq || 0) || 0) + 1);
+    void zhfMountBilibiliMarkdown(pane, run, source);
+  }
+
+  function zhfMountPlain(pane, run, source) {
+    pane.dataset.paintSeq = String((Number(pane.dataset.paintSeq || 0) || 0) + 1);
+    void zhfMountBilibiliMarkdown(pane, run, source);
+  }
+
+  function zhfLibGlobal(name) {
+    const scopes = [];
+    try { scopes.push(pageWindow); } catch { /* ignore */ }
+    try { scopes.push(typeof unsafeWindow !== "undefined" ? unsafeWindow : null); } catch { /* ignore */ }
+    try { scopes.push(window); } catch { /* ignore */ }
+    try { scopes.push(globalThis); } catch { /* ignore */ }
+    for (const scope of scopes) {
+      try {
+        if (scope && scope[name]) return scope[name];
+      } catch { /* ignore */ }
+    }
+    return null;
+  }
+
+  function zhfGmFetchText(url) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest !== "function") {
+        reject(new Error("no GM_xmlhttpRequest"));
+        return;
+      }
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        timeout: 25000,
+        onload: (res) => {
+          if (res.status && res.status >= 400) reject(new Error(`HTTP ${res.status}`));
+          else resolve(String(res.responseText || ""));
+        },
+        onerror: () => reject(new Error("xhr " + url)),
+        ontimeout: () => reject(new Error("timeout " + url)),
+      });
+    });
+  }
+
+  function zhfEvalLibrary(code) {
+    const runner = new Function(code);
+    runner.call(typeof globalThis !== "undefined" ? globalThis : window);
+  }
+
+  function zhfInitMermaid() {
+    const api = zhfLibGlobal("mermaid");
+    if (!api || typeof api.initialize !== "function") return null;
+    if (api.__zhfReady) return api;
+    const config = {
+      startOnLoad: false,
+      theme: "base",
+      securityLevel: "strict",
+      fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif',
+      suppressErrorRendering: true,
+      deterministicIds: false,
+      flowchart: {
+        htmlLabels: false,
+        useMaxWidth: false,
+        curve: "basis",
+        nodeSpacing: 48,
+        rankSpacing: 64,
+        padding: 16,
+      },
+    };
+    try {
+      if (typeof mermaidThemeVariablesForFlavor === "function") {
+        config.themeVariables = mermaidThemeVariablesForFlavor();
+      }
+      if (typeof mermaidThemeCssForFlavor === "function") {
+        config.themeCSS = mermaidThemeCssForFlavor();
+      }
+    } catch { /* theme helpers optional */ }
+    api.initialize(config);
+    api.__zhfReady = true;
+    return api;
+  }
+
+  async function ensureMermaid() {
+    if (zhfInitMermaid()) {
+      state.renderLibs.mermaid = true;
+      return;
+    }
+    if (state.zhfMermaidLoading) {
+      await state.zhfMermaidLoading;
+      if (!zhfInitMermaid()) throw new Error("mermaid unavailable");
+      return;
+    }
+    const urls = [
+      "https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js",
+      "https://unpkg.com/mermaid@10.9.1/dist/mermaid.min.js",
+      "https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js",
+    ];
+    state.zhfMermaidLoading = (async () => {
+      let lastError = null;
+      for (const url of urls) {
+        try {
+          const code = await zhfGmFetchText(url);
+          if (!/mermaid/i.test(code) || code.length < 1000) {
+            throw new Error("bad mermaid payload");
+          }
+          zhfEvalLibrary(code);
+          if (!zhfInitMermaid()) throw new Error("mermaid global missing after eval");
+          state.renderLibs.mermaid = true;
+          return;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      state.renderLibs.mermaid = false;
+      throw lastError || new Error("mermaid load failed");
+    })();
+    try {
+      await state.zhfMermaidLoading;
+    } finally {
+      state.zhfMermaidLoading = null;
+    }
+  }
+
+  async function zhfEnsureMermaidSoft() {
+    try {
+      await ensureMermaid();
+      return !!zhfLibGlobal("mermaid");
+    } catch (error) {
+      console.warn("[zhihuan] mermaid load", error);
+      return false;
+    }
+  }
+
+  function zhfMermaidCode(raw) {
+    let code = String(raw || "").trim();
+    code = code.replace(/^\s*mermaid\s*\r?\n/i, "");
+    if (typeof stripMermaidTimestampCitations === "function") {
+      code = stripMermaidTimestampCitations(code);
+    }
+    return code;
+  }
+
+  function zhfMountMermaidSvg(slot, svg, idx) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = String(svg || "").trim();
+    const svgNode = tpl.content.querySelector("svg");
+    if (!svgNode) throw new Error("Mermaid 未返回有效 SVG");
+    if (typeof buildMermaidCard === "function") {
+      slot.replaceChildren(buildMermaidCard(svgNode, idx, slot));
+      return;
+    }
+    const box = document.createElement("div");
+    box.className = "zhf-mmd-svg";
+    box.appendChild(svgNode);
+    slot.replaceChildren(box);
+  }
+
+  function zhfMarkSlotError(slot, message) {
+    let note = slot.querySelector(".zhf-mmd-err");
+    if (!note) {
+      note = document.createElement("p");
+      note.className = "zhf-mmd-err";
+      slot.appendChild(note);
+    }
+    note.textContent = message;
+  }
+
+  async function zhfHydrateMermaidPane(pane, run) {
+    if (!pane || pane.dataset.kind !== "mermaid") return;
+    if (pane._zhfMermaidBlocks?.length) {
+      zhfScheduleMermaid(pane, pane._zhfMermaidBlocks, document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]'));
+      pane.dataset.hydrated = "1";
+      return;
+    }
+    const slots = [...pane.querySelectorAll(".zhf-mmd")];
+    if (!slots.length) {
+      pane.dataset.hydrated = "1";
+      return;
+    }
+    pane.dataset.zhfRun = String(run?.id || "");
+    pane.querySelectorAll("[data-zhf-mmd-retry]").forEach((button) => {
+      button.disabled = true;
+      button.textContent = "渲染中…";
+    });
+    const ok = await zhfEnsureMermaidSoft();
+    const api = zhfInitMermaid();
+    if (!ok || !api || !pane.isConnected) {
+      slots.forEach((slot) => zhfMarkSlotError(slot, "图库未加载。点「渲染图」重试（走油猴通道，不吃知乎 CSP）。"));
+      pane.dataset.hydrated = "0";
+      return;
+    }
+    let drew = 0;
+    for (const slot of slots) {
+      const src = zhfMermaidCode(slot.querySelector(".zhf-mmd-src")?.textContent || "");
+      if (!src) continue;
+      const idx = Number(slot.dataset.zhfMmd) || 0;
+      try {
+        const id = `zhfMmd${idx}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        const rendered = await api.render(id, src);
+        if (!rendered?.svg || !pane.isConnected) continue;
+        zhfMountMermaidSvg(slot, rendered.svg, idx);
+        drew += 1;
+      } catch (error) {
+        zhfMarkSlotError(slot, `渲染失败：${String(error?.message || error).slice(0, 160)}`);
+      }
+    }
+    pane.dataset.hydrated = drew ? "1" : "0";
+    pane.querySelectorAll("[data-zhf-mmd-retry]").forEach((button) => {
+      button.disabled = false;
+      button.textContent = drew ? "已渲染" : "渲染图";
+    });
+  }
+
+  function zhfPaneLooksPainted(pane) {
+    return !!pane?.querySelector?.(".bsb-folio-shell, .bsb-mermaid-card, .bsb-toc, article.bsb-folio, .mermaid[data-bsb-m]");
+  }
+
+  async function zhfCommitPaneAsync(run, source) {
+    const pane = zhfGetPane(run.id);
+    if (!pane) return;
+    if (state.aiActiveRunId === run.id) zhfShowPane(run.id);
+    const text = source == null ? String(run.raw || "") : String(source || "");
+    const hash = zhfPaneHash({ ...run, raw: text });
+    if (pane.dataset.renderedHash === hash && pane.dataset.hydrated === "1" && zhfPaneLooksPainted(pane)) {
+      if (pane._zhfMermaidBlocks?.length && !pane.querySelector(".bsb-mermaid-card, svg")) {
+        zhfScheduleMermaid(pane, pane._zhfMermaidBlocks, document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-md"]'));
+      }
+      return;
+    }
+    const seq = String((Number(pane.dataset.paintSeq || 0) || 0) + 1);
+    pane.dataset.paintSeq = seq;
+    const kind = zhfPostprocessKind(run, text);
+    try {
+      if (kind === "folio") {
+        try { await ensureMarkdownCore(); } catch { /* DOMPurify optional */ }
+        if (pane.dataset.paintSeq !== seq) return;
+        zhfMountFolio(pane, run, text);
+        return;
+      }
+      await zhfMountBilibiliMarkdown(pane, run, text);
+    } catch (error) {
+      if (pane.dataset.paintSeq !== seq) return;
+      pane.replaceChildren();
+      const pre = document.createElement("pre");
+      pre.className = "zhf-stream";
+      pre.textContent = text || String(error?.message || error || "");
+      pane.appendChild(pre);
+      pane.dataset.kind = kind === "mermaid" ? "mermaid" : "markdown";
+      pane.dataset.hydrated = "1";
+      pane.dataset.renderedHash = hash;
+      console.warn("[zhihuan] postprocess paint", error);
+    }
+  }
+
+  function zhfCommitPane(run, source) {
+    void zhfCommitPaneAsync(run, source);
+  }
+
+  function zhfPaintRun(run) {
+    const pane = zhfGetPane(run.id);
+    if (!pane) return;
+    if (run.busy) {
+      zhfWriteStream(pane, run.raw || run.statusText || "正在生成…", true);
+      return;
+    }
+    if (!run.raw) {
+      pane.replaceChildren();
+      const empty = document.createElement("div");
+      empty.className = "bsb-empty";
+      empty.innerHTML = `<div class="bsb-empty-ico">${run.status === "error" ? "!" : "◇"}</div><strong>${zhfEscape(run.config?.name || run.config?.model || "产物")}</strong><span>${zhfEscape(run.error || run.statusText || "这个产物还没有运行结果。")}</span>`;
+      pane.appendChild(empty);
+      pane.dataset.hydrated = "1";
+      pane.dataset.renderedHash = zhfPaneHash(run);
+      return;
+    }
+    zhfCommitPane(run, run.raw);
+  }
+
+  function zhfSelectRun(runId) {
+    if (state.ui) state.ui.aiStage = "postprocess";
+    state.aiViewingPreprocess = false;
+    applyAiWorkbenchStageUi();
+    const run = state.aiRuns.get(String(runId || ""));
+    if (!run) return;
+    const root = ensurePanel();
+    const box = root.querySelector('[data-role="ai-md"]');
+    const previous = getActiveAiRun();
+    if (previous && previous !== run && box) {
+      previous.scrollTop = box.scrollTop;
+      previous.stickBottom = state.aiStickBottom;
+      previous.userReading = state.aiUserReading;
+    }
+    if (run.taskId) state.aiActiveTaskId = run.taskId;
+    state.aiActiveRunId = run.id;
+    syncActiveRunBridge(run);
+    state.aiStickBottom = run.busy ? run.stickBottom !== false : false;
+    state.aiUserReading = run.busy ? !!run.userReading : true;
+    zhfSyncShell();
+    zhfShowPane(run.id);
+    zhfPaintRun(run);
+    if (box && !run.busy) box.scrollTop = Math.max(0, Number(run.scrollTop) || 0);
+    renderAiResultTabs();
+    refreshAiChips();
+    setAiBusy(anyAiRunBusy());
+    const meta = root.querySelector('[data-role="ai-canvas-meta"]');
+    if (meta) meta.textContent = `${run.promptName || "产物"} · ${run.config?.name || run.config?.model || ""}`;
+    setStatus(`${run.promptName || "产物"} · ${run.config?.name || run.config?.model || ""} · ${run.statusText || run.status}`, run.status === "error" ? "err" : run.status === "done" ? "ok" : undefined);
   }
 
   async function setAiWorkbenchStage(stage, opts = {}) {
@@ -16992,11 +20233,206 @@ body{padding:48px 20px 80px}
     applyAiWorkbenchStageUi();
     if (!opts.silent) saveUiGeom();
     if (opts.render === false) return;
-    if (next === "preprocess") await renderPreprocessCanvas();
-    else if (next === "chat") {
+    zhfSyncShell();
+    if (next === "preprocess") {
+      await renderPreprocessCanvas();
+      return;
+    }
+    if (next === "chat") {
       loadStudioChat();
       renderStudioCanvas();
-    } else await renderPostprocessCanvas();
+      return;
+    }
+    renderPostprocessCanvas();
+  }
+
+  function isHtmlFolioSource(text) {
+    const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
+    return zhfPostprocessKind(run, text) === "folio";
+  }
+
+  function extractHtmlFolioSource(text) {
+    const raw = String(text || "");
+    const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
+    const kind = zhfPostprocessKind(run, raw);
+    if (kind === "mermaid") return "";
+    const fence = raw.match(/```html\s*\n([\s\S]*?)```/i);
+    if (fence?.[1] && (kind === "folio" || /bsb-folio/i.test(fence[1]))) return String(fence[1]).trim();
+    const article = raw.match(/<article\b[^>]*class=["'][^"']*\bbsb-folio\b[^>]*>[\s\S]*<\/article>/i);
+    return article ? article[0].trim() : "";
+  }
+
+  function paintAiStreamText(full) {
+    const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
+    if (currentAiWorkbenchStage() === "postprocess" && run) {
+      zhfShowPane(run.id);
+      const pane = zhfGetPane(run.id);
+      if (pane) zhfWriteStream(pane, full, !!run.busy);
+      return;
+    }
+    const host = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-content"]');
+    if (!host) return;
+    let pre = host.querySelector(".zhf-stream, .bsb-ai-stream-body");
+    if (!pre) {
+      host.replaceChildren();
+      pre = document.createElement("pre");
+      pre.className = "zhf-stream";
+      host.appendChild(pre);
+    }
+    pre.textContent = String(full || "…");
+  }
+
+  function renderPostprocessCanvas() {
+    const root = ensurePanel();
+    if (state.ui) state.ui.aiStage = "postprocess";
+    state.aiViewingPreprocess = false;
+    applyAiWorkbenchStageUi();
+    renderAiResultTabs();
+    zhfSyncShell();
+    const meta = root.querySelector('[data-role="ai-canvas-meta"]');
+    const tasks = currentPostTasks().filter((t) => t.enabled !== false);
+    const task = tasks.find((t) => t.id === state.aiActiveTaskId) || tasks[0];
+    const runs = task
+      ? state.aiRunOrder.map((id) => state.aiRuns.get(id)).filter((r) => r?.taskId === task.id)
+      : [];
+    const preferred = runs.find((r) => r.id === state.aiActiveRunId) || runs[0];
+    if (preferred) {
+      zhfSelectRun(preferred.id);
+      return;
+    }
+    if (task) {
+      selectAiOutputTask(task.id);
+      return;
+    }
+    const shell = zhfEnsureShell();
+    if (meta) meta.textContent = "暂无后处理产物";
+    if (shell) {
+      shell.panes.innerHTML = '<div class="bsb-empty"><div class="bsb-empty-ico">◇</div><strong>还没有后处理产物</strong><span>打开“处理方案”添加全 Mermaid 学习图谱或 HTML 阅读页。</span></div>';
+    }
+    saveUiGeom();
+  }
+
+  function selectAiOutputTask(taskId) {
+    if (state.ui) state.ui.aiStage = "postprocess";
+    state.aiViewingPreprocess = false;
+    applyAiWorkbenchStageUi();
+    const task = currentPostTasks().find((t) => t.id === String(taskId || ""));
+    if (!task) return Promise.resolve();
+    state.aiActiveTaskId = task.id;
+    const runs = state.aiRunOrder.map((id) => state.aiRuns.get(id)).filter((r) => r?.taskId === task.id);
+    renderAiResultTabs();
+    zhfSyncShell();
+    if (runs.length) {
+      const preferred = runs.find((r) => r.id === state.aiActiveRunId) || runs[0];
+      zhfSelectRun(preferred.id);
+      return Promise.resolve();
+    }
+    zhfShowTaskEmpty(task);
+    return Promise.resolve();
+  }
+
+  function selectAiRun(runId) {
+    zhfSelectRun(runId);
+    return Promise.resolve();
+  }
+
+  function loadScriptOnce(src, globalCheck) {
+    const ready = () => {
+      if (globalCheck && globalCheck()) return true;
+      const hint = String(src || "");
+      if (/mermaid/i.test(hint)) return !!zhfLibGlobal("mermaid");
+      if (/marked/i.test(hint)) return !!zhfLibGlobal("marked");
+      if (/purify|dompurify/i.test(hint)) return !!zhfLibGlobal("DOMPurify");
+      if (/katex/i.test(hint)) return !!zhfLibGlobal("katex");
+      if (/highlight/i.test(hint)) return !!zhfLibGlobal("hljs");
+      return false;
+    };
+    return (async () => {
+      if (ready()) return;
+      try {
+        const code = await zhfGmFetchText(src);
+        zhfEvalLibrary(code);
+        if (ready()) return;
+      } catch { /* page tag fallback below */ }
+      await new Promise((resolve, reject) => {
+        if (ready()) return resolve();
+        const existed = document.querySelector(`script[data-bsb-src="${src}"]`);
+        if (existed) {
+          if (existed.dataset.bsbState === "ok" && ready()) return resolve();
+          if (existed.dataset.bsbState === "err") return reject(new Error("load " + src));
+          const timer = window.setTimeout(() => reject(new Error("timeout " + src)), 8000);
+          existed.addEventListener("load", () => { clearTimeout(timer); if (ready()) resolve(); else reject(new Error("load " + src)); }, { once: true });
+          existed.addEventListener("error", () => { clearTimeout(timer); reject(new Error("load " + src)); }, { once: true });
+          return;
+        }
+        const script = document.createElement("script");
+        script.src = src;
+        script.async = true;
+        script.dataset.bsbSrc = src;
+        const timer = window.setTimeout(() => {
+          script.dataset.bsbState = "err";
+          reject(new Error("timeout " + src));
+        }, 8000);
+        script.onload = () => {
+          clearTimeout(timer);
+          script.dataset.bsbState = "ok";
+          if (ready()) resolve();
+          else reject(new Error("load " + src));
+        };
+        script.onerror = () => {
+          clearTimeout(timer);
+          script.dataset.bsbState = "err";
+          reject(new Error("failed to load " + src));
+        };
+        (document.head || document.documentElement).appendChild(script);
+      });
+    })();
+  }
+
+  async function selectPreprocessResult() {
+    const run = state.preprocessRun;
+    if (!run) return;
+    if (state.ui) state.ui.aiStage = "preprocess";
+    state.aiInputView = "processed";
+    applyAiWorkbenchStageUi();
+    state.aiViewingPreprocess = true;
+    zhfSyncShell();
+    renderAiResultTabs();
+    await renderPreprocessCanvas();
+    setStatus(
+      `预处理 · ${run.promptName || "字幕规范化"} · ${run.statusText || run.status}`,
+      run.status === "error" ? "err" : run.status === "done" ? "ok" : undefined,
+    );
+  }
+
+  async function renderAiMarkdown(md, { streaming } = {}) {
+    if (state.aiViewingPreprocess || currentAiWorkbenchStage() === "preprocess") {
+      if (streaming) {
+        paintAiStreamText(md);
+        return;
+      }
+      await renderPreprocessCanvas();
+      return;
+    }
+    if (currentAiWorkbenchStage() === "postprocess" && !state.aiViewingPreprocess) {
+      const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
+      if (run) {
+        if (streaming) {
+          const pane = zhfGetPane(run.id);
+          if (pane) zhfWriteStream(pane, md, true);
+        } else zhfCommitPane(run, md);
+        return;
+      }
+    }
+    if (streaming) {
+      paintAiStreamText(md);
+      return;
+    }
+    const host = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-content"]');
+    if (!host) return;
+    host.hidden = false;
+    host.dataset.paintSeq = String((Number(host.dataset.paintSeq || 0) || 0) + 1);
+    await zhfMountBilibiliMarkdown(host, { id: "ai-content", raw: md, status: "done" }, md);
   }
 
   function harvestBvidsFromDom() {
@@ -17365,10 +20801,1221 @@ body{padding:48px 20px 80px}
     location.href = `https://www.zhihu.com/people/${job.userId}/${job.sections[job.index]}`;
   }
 
+  function zhfCatalogInit() {
+    if (!Array.isArray(state.zhfCatalog)) state.zhfCatalog = [];
+    if (!Array.isArray(state.zhfQueue)) state.zhfQueue = [];
+    if (!(state.zhfSessions instanceof Map)) state.zhfSessions = new Map();
+    if (!state.zhfDisplayKey) {
+      const id = extractBvid(location.href) || state.zhfPinnedItemId || "";
+      if (id) state.zhfDisplayKey = routeVideoKey(id, 1);
+    }
+  }
+
+  function zhfQueueLimit() {
+    const raw = Number(state.preprocessConcurrency);
+    if (!Number.isFinite(raw)) return 10;
+    return Math.max(1, Math.min(10, Math.floor(raw)));
+  }
+
+  function zhfAcquireSlot() {
+    const limit = zhfQueueLimit();
+    if ((Number(state.zhfSlotUsed) || 0) < limit) {
+      state.zhfSlotUsed = (Number(state.zhfSlotUsed) || 0) + 1;
+      return Promise.resolve();
+    }
+    if (!Array.isArray(state.zhfSlotWait)) state.zhfSlotWait = [];
+    return new Promise((resolve) => { state.zhfSlotWait.push(resolve); });
+  }
+
+  function zhfReleaseSlot() {
+    const wait = Array.isArray(state.zhfSlotWait) ? state.zhfSlotWait : [];
+    if (wait.length) {
+      const next = wait.shift();
+      next();
+      return;
+    }
+    state.zhfSlotUsed = Math.max(0, (Number(state.zhfSlotUsed) || 1) - 1);
+    zhfKickQueue();
+  }
+
+  function zhfChunkWorkerCount() {
+    const limit = zhfQueueLimit();
+    const inflight = Math.max(1, Number(state.zhfInflight) || 1);
+    return Math.max(1, Math.min(limit, Math.floor(limit / inflight)));
+  }
+
+  function zhfPostprocessRank(run) {
+    const id = String(run?.promptId || "");
+    const name = String(run?.promptName || "");
+    if (id === DEFAULT_PROMPT_ID || /mermaid-learning-map/i.test(id)) return 0;
+    if (/mermaid|图谱/i.test(name) && !/html|阅读页|folio/i.test(name)) return 0;
+    if (id === DEFAULT_HTML_FOLIO_PROMPT_ID || /html-reading-folio/i.test(id)) return 1;
+    if (/html|阅读页|folio/i.test(name)) return 1;
+    return 2;
+  }
+
+  async function runAiPostprocessRuns(runIds, vars, commonMeta) {
+    const runs = (runIds || []).map((id) => state.aiRuns.get(id)).filter(Boolean);
+    if (!runs.length) return;
+    setStatus("后处理 · Mermaid 与 HTML 同时生成");
+    await Promise.allSettled(runs.map(async (run) => {
+      if (state.aiAbort) return;
+      await zhfAcquireSlot();
+      try {
+        return await runAiProfile(run, vars, run.promptProfile, commonMeta);
+      } finally {
+        zhfReleaseSlot();
+      }
+    }));
+  }
+
+  function zhfPaintPreprocessProgress(itemKey, pre) {
+    if (state.zhfDisplayKey !== itemKey) return;
+    state.preprocessRun = pre;
+    const root = document.getElementById(PANEL_ID);
+    if (!root) return;
+    const status = root.querySelector('[data-role="ai-preprocess-status"]');
+    if (status) status.textContent = pre.statusText || "处理中";
+    const meta = root.querySelector('[data-role="ai-canvas-meta"]');
+    if (meta && typeof currentAiWorkbenchStage === "function" && currentAiWorkbenchStage() === "preprocess") {
+      meta.textContent = pre.statusText || "AI 处理正文";
+    }
+    if (
+      typeof currentAiWorkbenchStage === "function"
+      && currentAiWorkbenchStage() === "preprocess"
+      && state.aiInputView === "processed"
+      && pre.busy
+    ) {
+      const content = root.querySelector('[data-role="ai-content"]');
+      if (content) {
+        content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span>${zhfEscape(pre.statusText || "处理中")}</span></div>`;
+      }
+    }
+  }
+
+  function zhfSetJobProgress(itemKey, patch, opts = {}) {
+    if (!itemKey) return;
+    zhfCatalogInit();
+    const snap = state.zhfSessions.get(itemKey) || {
+      updatedAt: Date.now(),
+      aiRuns: new Map(),
+      aiRunOrder: [],
+      aiSessionInput: null,
+      preprocessRun: null,
+    };
+    const prev = snap.preprocessRun || {};
+    snap.preprocessRun = {
+      ...prev,
+      busy: patch.busy != null ? !!patch.busy : !!prev.busy,
+      status: patch.status || prev.status || "running",
+      statusText: patch.statusText || prev.statusText || "",
+      stage: patch.stage || prev.stage || "",
+      completedChunks: patch.completedChunks != null ? patch.completedChunks : prev.completedChunks,
+      totalChunks: patch.totalChunks != null ? patch.totalChunks : prev.totalChunks,
+      raw: patch.raw !== undefined ? patch.raw : prev.raw,
+      text: patch.text !== undefined ? patch.text : prev.text,
+    };
+    snap.updatedAt = Date.now();
+    state.zhfSessions.set(itemKey, snap);
+    const entry = (state.zhfCatalog || []).find((e) => e.id === zhfStripPage(itemKey) || e.key === itemKey);
+    if (entry && entry.status === "running") entry.stageText = snap.preprocessRun.statusText;
+    zhfPaintPreprocessProgress(itemKey, snap.preprocessRun);
+    if (opts.rail !== false) zhfRenderRail();
+  }
+
+  function zhfCommitJobSnap(itemKey, snap) {
+    if (!itemKey || !snap) return;
+    zhfCatalogInit();
+    snap.updatedAt = Date.now();
+    state.zhfSessions.set(itemKey, snap);
+    zhfEvictMemorySessions(itemKey);
+    void zhfPersistSession(itemKey, snap);
+    if (state.zhfDisplayKey !== itemKey) return;
+    zhfApplySession(snap);
+    if (state.zhfMuteUi) return;
+    try {
+      if (typeof renderAiResultTabs === "function") renderAiResultTabs();
+    } catch { /* ignore */ }
+  }
+
+  function zhfBuildTaskPlans() {
+    const profiles = state.aiProfiles?.length ? state.aiProfiles : loadAiProfiles();
+    const promptLibrary = typeof loadPromptProfiles === "function" ? loadPromptProfiles() : { prompts: state.promptProfiles || [] };
+    const configured = (typeof currentPostTasks === "function" ? currentPostTasks() : []).filter((t) => t.enabled !== false);
+    const profileMap = new Map(profiles.map((p) => [p.id, p]));
+    const plans = configured.map((task) => {
+      const prompt = (promptLibrary.prompts || []).find((p) => p.id === task.promptId && p.stage === "postprocess") || null;
+      const models = (task.modelIds || []).map((id) => profileMap.get(id)).filter((p) => p?.enabled && p.apiKey && p.baseUrl && p.model);
+      return { task, prompt, models };
+    }).filter((plan) => plan.prompt && (String(plan.prompt.systemPrompt || "").trim() || String(plan.prompt.userPromptTemplate || "").trim()) && plan.models.length);
+    return { profiles, promptLibrary, plans };
+  }
+
+  async function zhfRequestIsolatedChunk(job, cfg, prompt, settings, workerId) {
+    let lastError = null;
+    for (let attempt = 0; attempt <= settings.retries; attempt++) {
+      if (state.aiAbort) throw new Error("用户停止");
+      const runtime = createAiRuntime(`PRE ${job.item.bvid} ${job.chunkIndex + 1}`);
+      const vars = {
+        title: job.item.title || "",
+        bvid: `${job.item.bvid || ""}${(job.item.page || 1) > 1 ? ` P${job.item.page}` : ""}`,
+        author: job.item.author || "",
+        subtitle: job.chunk.text,
+        rawSubtitle: job.raw,
+        chunkIndex: job.chunkIndex + 1,
+        chunkCount: job.chunkCount,
+        chunkStart: formatClock(job.chunk.chunkStartSec),
+        coreStart: formatClock(job.chunk.coreStartSec),
+        chunkEnd: formatClock(job.chunk.endSec),
+      };
+      const attemptSuffix = attempt ? ` · 重试 ${attempt}/${settings.retries}` : "";
+      const label = `${job.item.bvid} · 块 ${job.chunkIndex + 1}/${job.chunkCount} · W${workerId}${attemptSuffix}`;
+      try {
+        await zhfAcquireSlot();
+        try {
+          return await requestPreprocessChunk(runtime, cfg, prompt, vars, label);
+        } finally {
+          zhfReleaseSlot();
+          if (typeof abortPreprocessChildRuntime === "function") abortPreprocessChildRuntime(runtime);
+        }
+      } catch (error) {
+        lastError = error;
+        if (state.aiAbort || /用户停止|abort/i.test(String(error?.message || error))) throw error;
+        if (attempt >= settings.retries) break;
+        await sleep(Math.min(2500, 600 * (attempt + 1)));
+      }
+    }
+    throw lastError || new Error("预处理分块失败");
+  }
+
+  async function zhfPreprocessIsolated(item, prompt, cfg, itemKey) {
+    const settings = currentPreprocessSettings();
+    const raw = cuesToAiText(item.data || [], item.bvid, item.page || 1);
+    const cacheKey = preprocessCacheKey(item, raw, prompt, cfg, settings);
+    const cached = state.forcePreprocessOnce ? null : await persistentCacheRead(cacheKey);
+    if (cached?.value?.text) {
+      item.preprocessedText = String(cached.value.text);
+      zhfSetJobProgress(itemKey, {
+        busy: false,
+        status: "done",
+        stage: "preprocess-cache",
+        statusText: "预处理命中缓存",
+        raw: item.preprocessedText,
+        text: item.preprocessedText,
+      });
+      return item.preprocessedText;
+    }
+    const chunks = splitCuesForPreprocess(item, settings);
+    if (!chunks.length) {
+      item.preprocessedText = raw;
+      return raw;
+    }
+    const outputs = new Array(chunks.length);
+    const jobs = chunks.map((chunk, chunkIndex) => ({
+      item,
+      raw,
+      chunk,
+      chunkIndex,
+      chunkCount: chunks.length,
+    }));
+    zhfSetJobProgress(itemKey, {
+      busy: true,
+      status: "running",
+      stage: "preprocess",
+      statusText: `预处理 · 0/${chunks.length} 块`,
+      completedChunks: 0,
+      totalChunks: chunks.length,
+    });
+    let done = 0;
+    await runPreprocessWorkerPool(jobs, zhfChunkWorkerCount(), async (job, workerId) => {
+      outputs[job.chunkIndex] = await zhfRequestIsolatedChunk(job, cfg, prompt, settings, workerId);
+      done += 1;
+      zhfSetJobProgress(itemKey, {
+        busy: true,
+        status: "running",
+        stage: "preprocess",
+        statusText: `预处理 · ${done}/${chunks.length} 块`,
+        completedChunks: done,
+        totalChunks: chunks.length,
+      }, { rail: done === chunks.length || done % 2 === 0 });
+    });
+    const text = stitchPreprocessChunks(chunks, outputs);
+    item.preprocessedText = text;
+    persistentCacheWrite(cacheKey, {
+      text,
+      bvid: item.bvid,
+      page: item.page || 1,
+      model: cfg.model,
+      chunkSettings: settings,
+      chunkCount: chunks.length,
+    }, PREPROCESS_CACHE_TTL_MS).catch(() => {});
+    return text;
+  }
+
+  async function zhfRunSlotProfile(run, vars, promptProfile, commonMeta, itemKey) {
+    const cfg = run.config;
+    run.abort = false;
+    run.busy = true;
+    run.status = "running";
+    run.statusText = `正在连接 · max_tokens=${cfg.maxTokens}`;
+    run.startedAt = Date.now();
+    run.sourceBvids = [...(commonMeta.sourceBvids || [])];
+    const messages = buildAiMessagesForProfile(cfg, vars, promptProfile);
+    if (!messages.length) {
+      run.busy = false;
+      run.status = "error";
+      run.statusText = "提示词为空";
+      run.error = "当前提示词没有可发送内容";
+      return run;
+    }
+    await zhfAcquireSlot();
+    try {
+      await new Promise((resolve, reject) => {
+        requestChatCompletion({
+          runtime: run,
+          baseUrl: cfg.baseUrl,
+          apiKey: cfg.apiKey,
+          model: cfg.model,
+          temperature: cfg.temperature,
+          maxTokens: cfg.maxTokens,
+          messages,
+          stream: cfg.stream !== false,
+          onStatus(msg) { run.statusText = msg; },
+          onDelta(_delta, full) {
+            run.raw = typeof sanitizeMermaidTimestampCitationsInMarkdown === "function"
+              ? sanitizeMermaidTimestampCitationsInMarkdown(full)
+              : String(full || "");
+            if (state.zhfDisplayKey === itemKey && run.id === state.aiActiveRunId && currentAiWorkbenchStage() === "postprocess") {
+              paintAiStreamText(run.raw);
+            }
+          },
+          onDone(full) {
+            const text = String(full || run.raw || "");
+            run.raw = typeof sanitizeMermaidTimestampCitationsInMarkdown === "function"
+              ? sanitizeMermaidTimestampCitationsInMarkdown(text)
+              : text;
+            resolve();
+          },
+          onError(err) {
+            reject(err instanceof Error ? err : new Error(String(err || "AI 请求失败")));
+          },
+        });
+      });
+      if (run.abort || state.aiAbort) {
+        run.busy = false;
+        run.status = "stopped";
+        run.statusText = "已停止";
+        run.finishedAt = Date.now();
+        return run;
+      }
+      run.busy = false;
+      run.status = "done";
+      run.statusText = `完成 · ${String(run.raw || "").length} 字符`;
+      run.finishedAt = Date.now();
+      if (state.zhfDisplayKey === itemKey && run.id === state.aiActiveRunId && currentAiWorkbenchStage() === "postprocess" && run.raw) {
+        await renderAiMarkdown(run.raw, { streaming: false });
+      }
+    } catch (error) {
+      const message = String(error?.message || error || "未知错误");
+      run.busy = false;
+      run.status = /用户停止|abort/i.test(message) ? "stopped" : "error";
+      run.statusText = run.status === "stopped" ? "已停止" : `失败 · ${message.slice(0, 80)}`;
+      run.error = run.status === "error" ? message : "";
+      run.finishedAt = Date.now();
+      if (run.status === "error") throw error;
+    } finally {
+      zhfReleaseSlot();
+    }
+    return run;
+  }
+
+  async function zhfRunIsolatedPipeline(item) {
+    if (!item) throw new Error("没有篇目");
+    const itemKey = routeVideoKey(item.bvid, item.page || 1);
+    const mute = state.zhfDisplayKey !== itemKey;
+    if (mute) {
+      state.zhfMuteDepth = (Number(state.zhfMuteDepth) || 0) + 1;
+      state.zhfMuteUi = true;
+    }
+    try {
+      return await zhfRunIsolatedPipelineBody(item, itemKey);
+    } finally {
+      if (mute) {
+        state.zhfMuteDepth = Math.max(0, (Number(state.zhfMuteDepth) || 1) - 1);
+        state.zhfMuteUi = state.zhfMuteDepth > 0;
+      }
+    }
+  }
+
+  async function zhfRunIsolatedPipelineBody(item, itemKey) {
+    const { profiles, promptLibrary, plans } = zhfBuildTaskPlans();
+    if (!plans.length) throw new Error("没有可运行的后处理产物");
+    const preprocessPrompt = (promptLibrary.prompts || []).find((p) => p.id === state.activePrePromptId && p.stage === "preprocess") || null;
+    const preprocessConfig = state.preprocessEnabled && typeof getPreprocessModelConfig === "function"
+      ? getPreprocessModelConfig(profiles)
+      : null;
+    if (state.preprocessEnabled && (!preprocessPrompt || !preprocessConfig)) {
+      throw new Error("预处理已开启，但 Prompt / 模型不完整");
+    }
+    zhfSetJobProgress(itemKey, {
+      busy: true,
+      status: "running",
+      stage: "capture",
+      statusText: "准备正文",
+    });
+    const rawBuilt = typeof buildSubtitlePayload === "function" ? buildSubtitlePayload([item]) : cuesToAiText(item.data || [], item.bvid, item.page || 1);
+    let stageInput = rawBuilt;
+    zhfSetJobProgress(itemKey, {
+      busy: true,
+      status: "running",
+      stage: "raw-ready",
+      statusText: "原始正文已就绪",
+      raw: rawBuilt,
+    });
+    if (state.preprocessEnabled) {
+      stageInput = await zhfPreprocessIsolated(item, preprocessPrompt, preprocessConfig, itemKey);
+    }
+    const cut = truncateForAi(stageInput, MAX_SUBTITLE_CHARS);
+    const vars = {
+      title: item.title || "",
+      bvid: item.bvid,
+      author: item.author || "",
+      subtitle: cut.text,
+      rawSubtitle: rawBuilt,
+      processedSubtitle: state.preprocessEnabled ? stageInput : "",
+    };
+    const commonMeta = {
+      sourceBvids: [item.bvid],
+      truncated: !!cut.truncated,
+      readyCount: 1,
+      preprocessEnabled: !!state.preprocessEnabled,
+    };
+    const sessionId = `zhf-${String(item.bvid || "").replace(/[^\w-]+/g, "")}-${Date.now().toString(36)}`;
+    const aiRuns = new Map();
+    const aiRunOrder = [];
+    for (const plan of plans) {
+      for (const profile of plan.models) {
+        const run = createAiRun(profile, sessionId, plan.task, plan.prompt);
+        aiRuns.set(run.id, run);
+        aiRunOrder.push(run.id);
+      }
+    }
+    const snap = {
+      updatedAt: Date.now(),
+      aiRuns,
+      aiRunOrder,
+      aiSessionInput: { sessionId, vars, preprocessEnabled: !!state.preprocessEnabled, commonMeta },
+      preprocessRun: {
+        raw: stageInput,
+        text: stageInput,
+        status: "done",
+        busy: false,
+        statusText: "完成",
+      },
+      aiActiveRunId: aiRunOrder[0] || "",
+      aiActiveTaskId: plans[0]?.task?.id || "",
+      aiRaw: "",
+      aiRenderedText: "",
+      aiPendingText: "",
+      aiInputView: state.preprocessEnabled ? "processed" : "raw",
+      aiViewingPreprocess: false,
+    };
+    zhfCommitJobSnap(itemKey, snap);
+    zhfSetJobProgress(itemKey, {
+      busy: false,
+      status: "done",
+      stage: "postprocess",
+      statusText: "预处理完成 · 后处理 Mermaid / HTML 同时生成",
+      raw: stageInput,
+      text: stageInput,
+    });
+    const postRuns = aiRunOrder.map((id) => aiRuns.get(id)).filter(Boolean);
+    await Promise.allSettled(postRuns.map((run) => {
+      if (state.aiAbort) return Promise.resolve();
+      return zhfRunSlotProfile(run, vars, run.promptProfile, commonMeta, itemKey);
+    }));
+    zhfSetJobProgress(itemKey, {
+      busy: false,
+      status: "done",
+      stage: "done",
+      statusText: "预处理完成 · 后处理已结束",
+      raw: stageInput,
+      text: stageInput,
+    });
+    zhfCommitJobSnap(itemKey, snap);
+    return snap;
+  }
+
+  function zhfSessionCacheKey(itemKey) {
+    return `zhf-session:${itemKey}`;
+  }
+
+  function zhfReadLiveSnap() {
+    return {
+      updatedAt: Date.now(),
+      aiRuns: state.aiRuns,
+      aiRunOrder: Array.isArray(state.aiRunOrder) ? state.aiRunOrder.slice() : [],
+      aiSessionInput: state.aiSessionInput,
+      preprocessRun: state.preprocessRun,
+      aiActiveRunId: state.aiActiveRunId,
+      aiActiveTaskId: state.aiActiveTaskId,
+      aiRaw: state.aiRaw,
+      aiRenderedText: state.aiRenderedText,
+      aiPendingText: state.aiPendingText,
+      aiInputView: state.aiInputView,
+      aiViewingPreprocess: state.aiViewingPreprocess,
+    };
+  }
+
+  function zhfCompactSnap(key, snap) {
+    const runs = [];
+    for (const id of snap.aiRunOrder || []) {
+      const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(id) : null;
+      if (!run) continue;
+      runs.push({
+        id: run.id,
+        taskId: run.taskId || "",
+        profileId: run.profileId || "",
+        promptId: run.promptId || "",
+        promptName: run.promptName || "",
+        modelName: run.config?.name || run.config?.model || "",
+        raw: String(run.raw || ""),
+        status: run.status || "",
+        statusText: run.statusText || "",
+      });
+    }
+    const budget = 180000;
+    let total = runs.reduce((n, run) => n + run.raw.length, 0);
+    if (total > budget) {
+      const scale = budget / total;
+      runs.forEach((run) => {
+        const keep = Math.max(2000, Math.floor(run.raw.length * scale));
+        if (run.raw.length > keep) run.raw = `${run.raw.slice(0, keep)}\n\n…(缓存截断)`;
+      });
+    }
+    return {
+      key,
+      updatedAt: Date.now(),
+      preprocessText: String(snap.preprocessRun?.raw || snap.aiSessionInput?.vars?.processedSubtitle || ""),
+      preprocessEnabled: !!(snap.preprocessRun || snap.aiSessionInput?.preprocessEnabled),
+      inputView: snap.aiInputView || "raw",
+      activeRunId: snap.aiActiveRunId || "",
+      activeTaskId: snap.aiActiveTaskId || "",
+      runs,
+    };
+  }
+
+  function zhfHydrateSnap(compact) {
+    const aiRuns = new Map();
+    const aiRunOrder = [];
+    for (const rec of compact?.runs || []) {
+      aiRuns.set(rec.id, {
+        id: rec.id,
+        profileId: rec.profileId,
+        taskId: rec.taskId,
+        promptId: rec.promptId,
+        promptName: rec.promptName,
+        config: { name: rec.modelName, model: rec.modelName },
+        raw: rec.raw || "",
+        status: rec.status || "done",
+        statusText: rec.statusText || "缓存",
+        busy: false,
+        error: "",
+        sourceBvids: [],
+        abort: false,
+      });
+      aiRunOrder.push(rec.id);
+    }
+    const processed = String(compact?.preprocessText || "");
+    return {
+      updatedAt: compact?.updatedAt || Date.now(),
+      aiRuns,
+      aiRunOrder,
+      aiSessionInput: processed
+        ? { vars: { processedSubtitle: processed, subtitle: processed, rawSubtitle: "" }, preprocessEnabled: !!compact.preprocessEnabled }
+        : null,
+      preprocessRun: processed
+        ? { raw: processed, text: processed, status: "done", busy: false, statusText: "缓存" }
+        : null,
+      aiActiveRunId: compact?.activeRunId || aiRunOrder[0] || "",
+      aiActiveTaskId: compact?.activeTaskId || "",
+      aiRaw: aiRuns.get(compact?.activeRunId || aiRunOrder[0])?.raw || "",
+      aiRenderedText: "",
+      aiPendingText: "",
+      aiInputView: compact?.inputView || "raw",
+      aiViewingPreprocess: false,
+    };
+  }
+
+  function zhfEvictMemorySessions(keepKey) {
+    const keep = new Set([keepKey, state.zhfDisplayKey].filter(Boolean));
+    const entries = [...state.zhfSessions.entries()];
+    if (entries.length <= 16) return;
+    entries
+      .filter(([key]) => !keep.has(key))
+      .sort((a, b) => (a[1]?.updatedAt || 0) - (b[1]?.updatedAt || 0))
+      .slice(0, entries.length - 16)
+      .forEach(([key]) => state.zhfSessions.delete(key));
+  }
+
+  async function zhfListSessionCache() {
+    if (typeof openCacheDatabase !== "function") return [];
+    try {
+      const db = await openCacheDatabase();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(CACHE_STORE_NAME, "readonly");
+        const req = tx.objectStore(CACHE_STORE_NAME).openCursor();
+        const out = [];
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return resolve(out);
+          if (String(cursor.key).startsWith("zhf-session:")) out.push(cursor.value);
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  async function zhfEvictPersistSessions() {
+    const recs = await zhfListSessionCache();
+    const keep = [zhfSessionCacheKey(state.zhfDisplayKey || "")];
+    const overflow = recs.length - 16;
+    if (overflow <= 0) return;
+    recs
+      .filter((rec) => !keep.includes(rec.key))
+      .sort((a, b) => (a.value?.updatedAt || a.updatedAt || 0) - (b.value?.updatedAt || b.updatedAt || 0))
+      .slice(0, overflow)
+      .forEach((rec) => persistentCacheDelete(rec.key).catch(() => {}));
+  }
+
+  async function zhfPersistSession(key, snap) {
+    if (typeof persistentCacheWrite !== "function" || !key) return;
+    const compact = zhfCompactSnap(key, snap);
+    if (!compact.runs.length && !compact.preprocessText) return;
+    await persistentCacheWrite(zhfSessionCacheKey(key), compact, PREPROCESS_CACHE_TTL_MS);
+    await zhfEvictPersistSessions();
+  }
+
+  async function zhfLoadSession(key) {
+    zhfCatalogInit();
+    if (state.zhfSessions.has(key)) return state.zhfSessions.get(key);
+    if (typeof persistentCacheRead !== "function") return null;
+    const record = await persistentCacheRead(zhfSessionCacheKey(key));
+    const compact = record?.value;
+    if (!compact?.runs?.length && !compact?.preprocessText) return null;
+    const snap = zhfHydrateSnap(compact);
+    state.zhfSessions.set(key, snap);
+    zhfEvictMemorySessions(key);
+    return snap;
+  }
+
+  function zhfParkLiveSession() {
+    const key = state.zhfDisplayKey || zhfSessionRouteKey();
+    if (!key || key === "zhihuan:active") return;
+    zhfCatalogInit();
+    const snap = zhfReadLiveSnap();
+    state.zhfSessions.set(key, snap);
+    zhfEvictMemorySessions(key);
+    void zhfPersistSession(key, snap);
+  }
+
+  function zhfApplySession(snap) {
+    const empty = !snap;
+    state.aiRuns = !empty && snap.aiRuns instanceof Map ? snap.aiRuns : new Map();
+    state.aiRunOrder = !empty && Array.isArray(snap.aiRunOrder) ? snap.aiRunOrder.slice() : [];
+    state.aiSessionInput = empty ? null : snap.aiSessionInput || null;
+    state.preprocessRun = empty ? null : snap.preprocessRun || null;
+    state.aiActiveRunId = empty ? "" : snap.aiActiveRunId || "";
+    state.aiActiveTaskId = empty ? "" : snap.aiActiveTaskId || "";
+    state.aiRaw = empty ? "" : snap.aiRaw || "";
+    state.aiRenderedText = empty ? "" : snap.aiRenderedText || "";
+    state.aiPendingText = empty ? "" : snap.aiPendingText || "";
+    state.aiInputView = empty ? "raw" : snap.aiInputView || "raw";
+    state.aiViewingPreprocess = empty ? false : !!snap.aiViewingPreprocess;
+  }
+
+  function zhfPanelIsOpen() {
+    return typeof panelIsVisiblyOpen === "function" && panelIsVisiblyOpen();
+  }
+
+  function zhfOpenLikeCtrlB() {
+    const root = typeof ensurePanel === "function" ? ensurePanel() : document.getElementById(PANEL_ID);
+    if (!root) return;
+    const config = state.shortcutConfig || (typeof loadShortcutSettings === "function" ? loadShortcutSettings() : {});
+    if (typeof applyShortcutSummonLayout === "function") {
+      applyShortcutSummonLayout(config.summonLayout || "remember");
+    }
+    root._bsbSetOpen?.(true);
+    if (state.ui?.dock) {
+      state.ui.dockExpanded = true;
+      if (typeof applyPanelGeometry === "function") applyPanelGeometry();
+    }
+    if (typeof setWorkspace === "function") setWorkspace("ai");
+  }
+
+  function zhfIsCurrentEntry(id) {
+    const display = String(state.zhfDisplayKey || "");
+    const item = String(id || "");
+    if (!display || !item) return false;
+    return display === routeVideoKey(item, 1) || display === item || zhfStripPage(display) === item;
+  }
+
+  function zhfApplyDisplay(key) {
+    zhfCatalogInit();
+    state.zhfDisplayKey = key;
+    const id = zhfStripPage(key);
+    zhfPinItemId(id);
+    const item = (state.items || []).find((it) => routeVideoKey(it.bvid, it.page || 1) === key) || null;
+    if (item) rememberTranscriptItem(item, { pin: true });
+    const snap = state.zhfSessions.get(key) || null;
+    if (snap) zhfApplySession(snap);
+    else {
+      zhfApplySession(null);
+      void zhfLoadSession(key).then((loaded) => {
+        if (loaded && state.zhfDisplayKey === key) {
+          zhfApplySession(loaded);
+          if (typeof renderPostprocessCanvas === "function" && state.aiRunOrder.length) renderPostprocessCanvas();
+          else if (typeof renderPreprocessCanvas === "function") renderPreprocessCanvas();
+          zhfRenderRail();
+        }
+      });
+    }
+    try {
+      ensurePanel();
+      setWorkspace("ai", { silent: true });
+      if (state.aiRunOrder.length) setAiWorkbenchStage("postprocess", { silent: true, force: true });
+      else setAiWorkbenchStage("preprocess", { silent: true, force: true });
+      renderList();
+      refreshContextUI();
+      if (typeof renderPostprocessCanvas === "function" && state.aiRunOrder.length) renderPostprocessCanvas();
+    } catch (error) {
+      console.warn("[zhihuan] apply display", error);
+    }
+    zhfRenderRail();
+  }
+
+  function zhfRequestDisplay(id, opts = {}) {
+    const key = routeVideoKey(id, 1);
+    const wasOpen = zhfPanelIsOpen();
+    zhfParkLiveSession();
+    state.zhfDisplayKey = key;
+    zhfRenderRail();
+    zhfApplyDisplay(key);
+    if (!wasOpen && !opts.fromUrl) zhfOpenLikeCtrlB();
+    else {
+      const root = document.getElementById(PANEL_ID);
+      if (root && state.open) {
+        if (state.ui?.dock) state.ui.dockExpanded = true;
+        if (typeof applyPanelGeometry === "function") applyPanelGeometry();
+      }
+      setWorkspace("ai", { silent: true });
+    }
+    setStatus(`知环显示：${(state.zhfCatalog || []).find((e) => e.id === id)?.title || id}`, "ok");
+  }
+
+  function zhfDiscoverRecord(meta, opts = {}) {
+    zhfCatalogInit();
+    const id = extractBvid(meta?.id) || String(meta?.id || "").trim();
+    if (!id) return null;
+    const prev = state.zhfCatalog.find((e) => e.id === id);
+    const next = {
+      id,
+      key: routeVideoKey(id, 1),
+      title: meta.title || prev?.title || id,
+      author: meta.author || prev?.author || "",
+      url: meta.url || prev?.url || "",
+      kind: meta.kind || prev?.kind || "answer",
+      status: prev?.status || "seen",
+      seenAt: prev?.seenAt || Date.now(),
+    };
+    if (!prev) state.zhfCatalog.push(next);
+    else Object.assign(prev, { title: next.title, author: next.author, url: next.url, kind: next.kind });
+    if (state.zhfCatalog.length > 80) state.zhfCatalog = state.zhfCatalog.slice(-80);
+    if (zhfSessionsHasResult(id)) {
+      next.status = "done";
+      if (prev) prev.status = "done";
+    } else {
+      void zhfLoadSession(routeVideoKey(id, 1)).then((loaded) => {
+        if (!loaded || !zhfSessionsHasResult(id)) return;
+        const hit = state.zhfCatalog.find((e) => e.id === id);
+        if (hit && hit.status !== "running") hit.status = "done";
+        state.zhfQueue = (state.zhfQueue || []).filter((qid) => qid !== id);
+        zhfRenderRail();
+      });
+    }
+    const canQueue = opts.enqueue
+      && next.status !== "running"
+      && next.status !== "done"
+      && next.status !== "queued"
+      && typeof enabledAiProfiles === "function"
+      && enabledAiProfiles({ requireReady: true }).length;
+    if (canQueue) {
+      const entry = prev || next;
+      entry.status = "queued";
+      if (!state.zhfQueue.includes(id)) state.zhfQueue.push(id);
+      zhfKickQueue();
+    }
+    zhfRenderRail();
+    return prev || next;
+  }
+
+  function zhfDiscoverCard(card) {
+    if (!card) return;
+    const packed = zhfPackCard(card);
+    if (!packed?.bvid) return;
+    card.dataset.zhfId = packed.bvid;
+    const existing = (state.items || []).find((it) => it.bvid === packed.bvid);
+    if (!existing) {
+      state.items.push({
+        ...packed,
+        selected: false,
+        error: "",
+        sources: ["滚动发现"],
+      });
+    } else if (packed.data?.length && existing.subStatus !== "ok") {
+      existing.data = packed.data;
+      existing.cue_count = packed.cue_count;
+      existing.subStatus = packed.subStatus;
+      existing.title = packed.title || existing.title;
+    }
+    const firstPreview = !state.transcriptItem && packed.bvid;
+    if (firstPreview) rememberTranscriptItem(packed);
+    zhfDiscoverRecord({
+      id: packed.bvid,
+      title: packed.title,
+      author: packed.author,
+      url: packed.url,
+      kind: packed.zhfType || packed.part,
+    }, { enqueue: !!state.autoAnalyzeEnabled });
+    if (
+      firstPreview
+      && typeof currentAiWorkbenchStage === "function"
+      && currentAiWorkbenchStage() === "preprocess"
+      && typeof renderPreprocessCanvas === "function"
+    ) {
+      void renderPreprocessCanvas();
+    }
+  }
+
+  async function zhfEnsureItemReady(id) {
+    let item = (state.items || []).find((it) => it.bvid === id);
+    if (item?.subStatus === "ok" && item.data?.length) return item;
+    const packed = typeof zhfExtractById === "function" ? zhfExtractById(id) : null;
+    if (packed?.cue_count) {
+      if (item) Object.assign(item, packed, { selected: item.selected });
+      else {
+        item = { ...packed, selected: false, error: "", sources: ["滚动发现"] };
+        state.items.push(item);
+      }
+      return item;
+    }
+    if (typeof fetchSubtitle === "function") {
+      const result = await fetchSubtitle(id, 1);
+      if (result?.status === "ok" && result.data?.length) {
+        const next = {
+          bvid: id,
+          title: result.title || item?.title || id,
+          author: result.author || item?.author || "",
+          page: 1,
+          data: result.data,
+          cue_count: result.cue_count,
+          subStatus: "ok",
+          url: result.url || item?.url || "",
+          selected: !!item?.selected,
+          sources: Array.from(new Set([...(item?.sources || []), "队列抓取"])),
+        };
+        if (item) Object.assign(item, next);
+        else {
+          item = next;
+          state.items.push(item);
+        }
+        return item;
+      }
+    }
+    throw new Error("没有正文");
+  }
+
+  async function zhfWithAnalyzeLock(fn) {
+    const prev = state.zhfAnalyzeTail || Promise.resolve();
+    let unlock = () => {};
+    const gate = new Promise((resolve) => { unlock = resolve; });
+    state.zhfAnalyzeTail = prev.then(() => gate);
+    await prev;
+    state.zhfAnalyzeLocked = true;
+    try {
+      while (state.aiBusy || (typeof anyAiRunBusy === "function" && anyAiRunBusy())) {
+        await new Promise((resolve) => setTimeout(resolve, 360));
+      }
+      return await fn();
+    } finally {
+      state.zhfAnalyzeLocked = false;
+      unlock();
+      if (state.zhfPendingDisplay) {
+        const key = state.zhfPendingDisplay;
+        state.zhfPendingDisplay = "";
+        zhfApplyDisplay(key);
+      }
+    }
+  }
+
+  function zhfPipelineComplete() {
+    const postOk = (state.aiRunOrder || []).some((runId) => {
+      const run = state.aiRuns.get(runId);
+      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
+    });
+    const preOk = !state.preprocessEnabled
+      || !!(state.preprocessRun?.raw || state.aiSessionInput?.vars?.processedSubtitle);
+    return postOk && preOk;
+  }
+
+  async function zhfRunFullPipeline(item) {
+    if (!item) throw new Error("没有篇目");
+    item.selected = true;
+    item.page = item.page || 1;
+    await zhfRunIsolatedPipeline(item);
+    if (!zhfSessionsHasResult(item.bvid)) {
+      throw new Error("预处理+后处理未跑完（检查处理方案里的 POST Prompt 与模型）");
+    }
+  }
+
+  async function zhfRunQueueJob(id) {
+    zhfCatalogInit();
+    const entry = state.zhfCatalog.find((e) => e.id === id);
+    if (entry) entry.status = "running";
+    zhfRenderRail();
+    try {
+      const cached = await zhfLoadSession(routeVideoKey(id, 1));
+      if (cached && zhfSessionsHasResult(id)) {
+        if (entry) entry.status = "done";
+        zhfRenderRail();
+        return;
+      }
+      const item = await zhfEnsureItemReady(id);
+      await zhfRunFullPipeline(item);
+      if (entry) entry.status = zhfSessionsHasResult(id) ? "done" : "error";
+    } catch (error) {
+      if (entry) entry.status = "error";
+      console.warn("[zhihuan] queue job", id, error);
+    }
+    zhfRenderRail();
+  }
+
+  function zhfSessionsHasResult(id) {
+    const snap = state.zhfSessions.get(routeVideoKey(id, 1));
+    if (!snap) return false;
+    const runs = snap.aiRunOrder || [];
+    return runs.some((runId) => {
+      const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(runId) : null;
+      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
+    });
+  }
+
+  function zhfKickQueue() {
+    zhfCatalogInit();
+    const limit = zhfQueueLimit();
+    const inflight = Number(state.zhfInflight) || 0;
+    const slots = Math.max(0, limit - inflight);
+    if (!slots || !state.zhfQueue.length) return;
+    const take = state.zhfQueue.splice(0, slots);
+    state.zhfInflight = inflight + take.length;
+    take.forEach((id) => {
+      void zhfRunQueueJob(id).finally(() => {
+        state.zhfInflight = Math.max(0, (Number(state.zhfInflight) || 1) - 1);
+        zhfKickQueue();
+      });
+    });
+  }
+
+  function zhfRailStatus(entry) {
+    const status = typeof entry === "string" ? entry : entry?.status;
+    const stage = typeof entry === "object" ? String(entry?.stageText || "") : "";
+    if (status === "queued") return "排队";
+    if (status === "running") return stage || "处理中";
+    if (status === "done") return "已完成";
+    if (status === "error") return "失败";
+    return "已发现";
+  }
+
+  function zhfEnsureRail() {
+    let rail = document.getElementById("zhf-catalog-rail");
+    if (rail) return rail;
+    rail = document.createElement("aside");
+    rail.id = "zhf-catalog-rail";
+    rail.setAttribute("aria-label", "知环发现目录");
+    document.documentElement.appendChild(rail);
+    rail.addEventListener("click", (event) => {
+      const toggle = event.target.closest?.("[data-zhf-rail-toggle]");
+      if (toggle) {
+        rail.classList.toggle("is-collapsed");
+        return;
+      }
+      const jump = event.target.closest?.("[data-zhf-jump]");
+      if (jump) {
+        event.preventDefault();
+        zhfJumpToPost(jump.dataset.zhfJump);
+        return;
+      }
+      const show = event.target.closest?.("[data-zhf-show]");
+      if (show) {
+        event.preventDefault();
+        zhfRequestDisplay(show.dataset.zhfShow);
+      }
+    });
+    return rail;
+  }
+
+  function zhfJumpToPost(id) {
+    const el = document.querySelector(`[data-zhf-id="${id}"]`)
+      || [...document.querySelectorAll(".AnswerItem, .ArticleItem, .PinItem")].find((card) => {
+        try { return zhfPackCard(card).bvid === id; } catch { return false; }
+      });
+    if (!el) return;
+    el.setAttribute("data-zhf-id", id);
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("zhf-card-flash");
+    window.setTimeout(() => el.classList.remove("zhf-card-flash"), 1400);
+  }
+
+  function zhfRenderRail() {
+    zhfCatalogInit();
+    const rail = zhfEnsureRail();
+    const list = state.zhfCatalog || [];
+    const queued = list.filter((e) => e.status === "queued" || e.status === "running").length;
+    rail.innerHTML = `
+      <button type="button" class="zhf-rail-toggle" data-zhf-rail-toggle>${rail.classList.contains("is-collapsed") ? "目录" : "收起"} · ${list.length}</button>
+      <div class="zhf-rail-body">
+        <div class="zhf-rail-head"><strong>发现的帖子</strong><span>滚动收录 · 点标题定位 · 点「知环显示」才切换面板</span></div>
+        <ol class="zhf-rail-list">
+          ${list.map((entry) => `
+            <li class="zhf-rail-item ${zhfIsCurrentEntry(entry.id) ? "is-active" : ""}" data-status="${zhfEscape(entry.status)}">
+              <button type="button" class="zhf-rail-title" data-zhf-jump="${zhfEscape(entry.id)}" title="${zhfEscape(entry.title)}">${zhfEscape(entry.title)}</button>
+              <span class="zhf-rail-meta">${zhfEscape(zhfRailStatus(entry))}</span>
+              <button type="button" class="zhf-rail-show ${zhfIsCurrentEntry(entry.id) ? "is-on" : ""}" data-zhf-show="${zhfEscape(entry.id)}" aria-pressed="${zhfIsCurrentEntry(entry.id) ? "true" : "false"}">知环显示</button>
+            </li>
+          `).join("") || '<li class="zhf-rail-empty">向下滚动，标题会留在这里</li>'}
+        </ol>
+        <div class="zhf-rail-foot">处理 ${Number(state.zhfInflight) || 0}/${zhfQueueLimit()} · 排队 ${queued} · 空位接下帖</div>
+      </div>
+    `;
+  }
+
+  function zhfWatchDiscover() {
+    if (state.zhfDiscoverBound) return;
+    state.zhfDiscoverBound = true;
+    const scan = () => {
+      (typeof zhfCards === "function" ? zhfCards() : []).forEach((card) => {
+        if (card.dataset.zhfObserved) return;
+        card.dataset.zhfObserved = "1";
+        if (state.zhfDiscoverIo) state.zhfDiscoverIo.observe(card);
+        else zhfDiscoverCard(card);
+      });
+    };
+    if (typeof IntersectionObserver === "function") {
+      state.zhfDiscoverIo = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) zhfDiscoverCard(entry.target);
+        });
+      }, { root: null, rootMargin: "120px 0px", threshold: 0.12 });
+    }
+    scan();
+    new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
+    zhfRenderRail();
+  }
+
+  function abortAiForAutoNavigation() {
+    // 滚动换帖不得拆掉上一篇的生成结果。结果按篇存在 zhfSessions。
+    zhfParkLiveSession();
+  }
+
+  function zhfWrapQuietUi() {
+    if (state.zhfQuietWrapped) return;
+    state.zhfQuietWrapped = true;
+    const hush = (orig) => function zhfQuietWrap() {
+      if (state.zhfMuteUi) return;
+      return orig.apply(this, arguments);
+    };
+    if (typeof renderAiResultTabs === "function") renderAiResultTabs = hush(renderAiResultTabs);
+    if (typeof setStatus === "function") setStatus = hush(setStatus);
+  }
+
+  function zhfWrapFlowDrawerScroll() {
+    if (state.zhfFlowDrawerWrapped) return;
+    if (typeof renderAiFlowDrawer !== "function") return;
+    state.zhfFlowDrawerWrapped = true;
+    const painted = renderAiFlowDrawer;
+    renderAiFlowDrawer = function renderAiFlowDrawerWrapped() {
+      const host = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-flow-drawer"]');
+      const body = host?.querySelector(".bsb-drawer-body");
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const esc = (value) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(value || "")) : String(value || ""));
+      const keep = {
+        body: body ? body.scrollTop : 0,
+        host: host ? host.scrollTop : 0,
+        pageX: window.scrollX,
+        pageY: window.scrollY,
+        taskId: active?.closest?.("[data-flow-task-id]")?.dataset?.flowTaskId || "",
+        addId: active?.getAttribute?.("data-flow-task-model-add") || "",
+        removeId: active?.getAttribute?.("data-flow-task-model-remove") || "",
+      };
+      painted();
+      const nextHost = document.getElementById(PANEL_ID)?.querySelector('[data-role="ai-flow-drawer"]');
+      const nextBody = nextHost?.querySelector(".bsb-drawer-body");
+      if (nextBody) nextBody.scrollTop = keep.body;
+      if (nextHost) nextHost.scrollTop = keep.host;
+      window.scrollTo(keep.pageX, keep.pageY);
+      if (!keep.taskId || !nextHost) return;
+      const card = nextHost.querySelector(`[data-flow-task-id="${esc(keep.taskId)}"]`);
+      const focus =
+        (keep.addId && card?.querySelector(`[data-flow-task-model-add="${esc(keep.addId)}"]`))
+        || (keep.removeId && card?.querySelector(`[data-flow-task-model-remove="${esc(keep.removeId)}"]`))
+        || card;
+      focus?.focus?.({ preventScroll: true });
+    };
+  }
+
+  function zhfBindPostprocessWheel() {
+    const root = typeof ensurePanel === "function" ? ensurePanel() : document.getElementById(PANEL_ID);
+    if (!root || root.dataset.zhfWheel === "1") return;
+    root.dataset.zhfWheel = "1";
+    root.addEventListener("wheel", (event) => {
+      if (event.ctrlKey || event.metaKey) return;
+      const md = root.querySelector('[data-role="ai-md"]');
+      if (!md || !md.contains(event.target)) return;
+      const trap = event.target.closest?.(".bsb-mermaid-viewport, .bsb-mermaid-card, .zhf-mmd, .zhf-mmd-src, .zhf-folio, .bsb-folio, .bsb-folio-frame, .bsb-folio-toc, pre");
+      if (!trap || trap === md) return;
+      const xHost = trap.classList.contains("bsb-mermaid-card")
+        ? (trap.querySelector(".bsb-mermaid-viewport") || trap)
+        : trap;
+      const wantX = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY);
+      const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+      const canX = xHost.scrollWidth - xHost.clientWidth > 4;
+      if (wantX && canX) {
+        const atLeft = xHost.scrollLeft <= 0;
+        const atRight = xHost.scrollLeft + xHost.clientWidth >= xHost.scrollWidth - 2;
+        if ((dx < 0 && !atLeft) || (dx > 0 && !atRight)) {
+          xHost.scrollLeft += dx;
+          event.preventDefault();
+          return;
+        }
+        if (event.shiftKey) {
+          event.preventDefault();
+          return;
+        }
+      }
+      const canY = trap.scrollHeight - trap.clientHeight > 4;
+      const atTop = trap.scrollTop <= 0;
+      const atBot = trap.scrollTop + trap.clientHeight >= trap.scrollHeight - 2;
+      if (canY && ((event.deltaY < 0 && !atTop) || (event.deltaY > 0 && !atBot))) return;
+      md.scrollTop += event.deltaY;
+      event.preventDefault();
+    }, { passive: false, capture: true });
+  }
+
   function zhfAfterBoot() {
-    GM_addStyle(`.${ZHF_BTN}{margin-left:10px;border:0;background:none;color:#a99df7;cursor:pointer;font-size:14px;font-weight:650}.${ZHF_BTN}:hover{color:#c4b5fd}`);
+    if (state.ui && Number(state.ui.noteFont) === 17) {
+      state.ui.noteFont = 14;
+      if (typeof applyPanelGeometry === "function") applyPanelGeometry();
+      if (typeof saveUiGeom === "function") saveUiGeom();
+    }
+    if (Number(state.preprocessConcurrency) === 6) {
+      state.preprocessConcurrency = 10;
+      if (typeof saveBoundedNumberSetting === "function") {
+        saveBoundedNumberSetting(PREPROCESS_CONCURRENCY_STORE_KEY, 10, 10, 1, 10);
+      }
+    }
+    zhfWrapQuietUi();
+    zhfWrapFlowDrawerScroll();
+    zhfCatalogInit();
+    zhfPinItemId(zhfResolveItemId() || zhfStripPage(lastRouteVideoKey));
+    const root = typeof ensurePanel === "function" ? ensurePanel() : document.getElementById(PANEL_ID);
+    GM_addStyle(`
+      .${ZHF_BTN}{margin-left:10px;border:0;background:none;color:#a99df7;cursor:pointer;font-size:14px;font-weight:650}
+      .${ZHF_BTN}:hover{color:#c4b5fd}
+      #${PANEL_ID} .zhf-panes{flex:1;min-height:0;overflow:auto}
+      #${PANEL_ID} .zhf-pane{display:none;padding:8px 4px 40px}
+      #${PANEL_ID} .zhf-pane.is-active{display:block}
+      #${PANEL_ID} .zhf-stream{margin:0;white-space:pre-wrap;word-break:break-word;font:inherit;line-height:1.65;background:transparent;border:0;color:inherit}
+      #${PANEL_ID} .zhf-doc-title{margin:0 0 .8em;font-size:1.35em;line-height:1.3}
+      #${PANEL_ID} .zhf-section{margin:0 0 1.6em}
+      #${PANEL_ID} .zhf-section h2{margin:0 0 .55em;font-size:1.08em}
+      #${PANEL_ID} .zhf-prose{margin:0 0 .75em;white-space:pre-wrap;color:var(--ctp-subtext1)}
+      #${PANEL_ID} .zhf-mmd-bar{display:flex;justify-content:flex-end;margin:0 0 8px}
+      #${PANEL_ID} .zhf-mmd-src{margin:0;padding:12px 14px;border-radius:10px;overflow:auto;background:var(--ctp-crust);white-space:pre-wrap;font-size:12px;line-height:1.5}
+      #${PANEL_ID} .zhf-mmd-err{margin:8px 0 0;color:var(--ctp-peach);font-size:12px}
+      #${PANEL_ID} .zhf-mmd-svg svg{max-width:100%;height:auto}
+      #${PANEL_ID} .zhf-folio{max-width:40rem;margin:0 auto;line-height:1.72}
+      #${PANEL_ID} .zhf-folio h1{margin:0 0 .5em;font-size:1.6em}
+      #${PANEL_ID} .zhf-folio h2{margin:1.2em 0 .5em;font-size:1.15em}
+      #${PANEL_ID} .zhf-folio p{margin:0 0 .85em}
+      #${PANEL_ID} .zhf-folio aside{margin:1em 0;padding:.7em 1em;border-left:2px solid var(--ctp-lavender);border-radius:0 10px 10px 0;background:color-mix(in srgb,var(--ctp-surface0) 42%,transparent)}
+      #${PANEL_ID} .zhf-pane:has(.bsb-folio-shell){padding:0 0 28px}
+      #${PANEL_ID} .zhf-pane .bsb-folio-shell{width:100%}
+      #${PANEL_ID} .zhf-pane .bsb-toc{margin:0 8px 12px}
+      #${PANEL_ID} .bsb-ai-md{display:block!important}
+      #${PANEL_ID} .zhf-panes{overflow:visible!important;flex:none!important;min-height:0}
+      #${PANEL_ID} .zhf-pane{overflow:visible}
+      #${PANEL_ID} .bsb-mermaid-viewport{max-height:none!important;overflow-x:auto!important;overflow-y:visible!important;overscroll-behavior:auto!important}
+      #${PANEL_ID} .zhf-mmd-src{overflow:visible!important;max-height:none}
+      #zhf-catalog-rail{position:fixed;right:12px;top:88px;z-index:99980;width:280px;max-height:min(70vh,640px);display:flex;flex-direction:column;background:#1e1e2ee6;color:#cdd6f4;border:1px solid #45475a;border-radius:14px;box-shadow:0 12px 40px #11111b73;font:12px/1.45 Inter,"PingFang SC","Microsoft YaHei",sans-serif;backdrop-filter:blur(10px)}
+      #zhf-catalog-rail.is-collapsed{width:auto;max-height:none}
+      #zhf-catalog-rail.is-collapsed .zhf-rail-body{display:none}
+      #zhf-catalog-rail .zhf-rail-toggle{border:0;background:#313244;color:#cdd6f4;padding:8px 12px;border-radius:14px 14px 0 0;cursor:pointer;font-weight:650}
+      #zhf-catalog-rail.is-collapsed .zhf-rail-toggle{border-radius:999px}
+      #zhf-catalog-rail .zhf-rail-body{overflow:auto;padding:8px 10px 10px}
+      #zhf-catalog-rail .zhf-rail-head{margin:0 0 8px}
+      #zhf-catalog-rail .zhf-rail-head strong{display:block;font-size:13px}
+      #zhf-catalog-rail .zhf-rail-head span{color:#a6adc8;font-size:11px}
+      #zhf-catalog-rail .zhf-rail-list{list-style:none;margin:0;padding:0}
+      #zhf-catalog-rail .zhf-rail-item{display:grid;grid-template-columns:1fr auto;grid-template-rows:auto auto;gap:4px 8px;padding:8px 6px;border-top:1px solid #313244}
+      #zhf-catalog-rail .zhf-rail-item.is-active{background:#31324480;border-radius:8px}
+      #zhf-catalog-rail .zhf-rail-title{grid-column:1/-1;border:0;background:none;color:#cdd6f4;text-align:left;cursor:pointer;font-weight:650;padding:0}
+      #zhf-catalog-rail .zhf-rail-title:hover{color:#cba6f7}
+      #zhf-catalog-rail .zhf-rail-meta{color:#a6adc8;font-size:11px}
+      #zhf-catalog-rail .zhf-rail-show{border:0;background:#313244;color:#cdd6f4;border-radius:999px;padding:4px 10px;cursor:pointer;font-size:12px;font-weight:650}
+      #zhf-catalog-rail .zhf-rail-show:hover{background:#45475a;color:#cba6f7}
+      #zhf-catalog-rail .zhf-rail-show.is-on{background:#a6e3a1;color:#11111b;font-weight:800;box-shadow:0 0 0 2px #94e2d5}
+      #zhf-catalog-rail .zhf-rail-empty{padding:10px 4px;color:#a6adc8}
+      #zhf-catalog-rail .zhf-rail-foot{margin-top:8px;color:#7f849c;font-size:11px}
+      .zhf-card-flash{outline:2px solid #cba6f7;outline-offset:4px;border-radius:8px}
+    `);
+    if (root && !root.dataset.zhfModelAutosave) {
+      root.dataset.zhfModelAutosave = "1";
+      const persistLlm = (typeof debounce === "function" ? debounce : (fn) => fn)(() => {
+        try {
+          saveAiProfilesFromForm();
+        } catch (error) {
+          console.warn("[zhihuan] autosave llm", error);
+        }
+      }, 240);
+      root.addEventListener("input", (event) => {
+        if (event.isComposing) return;
+        if (event.target?.closest?.("[data-ai-field]")) persistLlm();
+      });
+      root.addEventListener("compositionend", (event) => {
+        if (event.target?.closest?.("[data-ai-field]")) persistLlm();
+      });
+      root.addEventListener("change", (event) => {
+        if (event.target?.closest?.("[data-ai-field]")) persistLlm();
+      });
+    }
+    document.addEventListener("click", (event) => {
+      const retry = event.target?.closest?.("[data-zhf-mmd-retry]");
+      if (!retry) return;
+      const pane = retry.closest("[data-zhf-pane]");
+      if (!pane || !document.getElementById(PANEL_ID)?.contains(pane)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const run = state.aiRuns.get(pane.dataset.zhfRun) || (typeof getActiveAiRun === "function" ? getActiveAiRun() : null);
+      pane.dataset.hydrated = "0";
+      void zhfHydrateMermaidPane(pane, run);
+    }, true);
     zhfScanButtons();
     new MutationObserver(zhfScanButtons).observe(document.documentElement, { childList: true, subtree: true });
+    zhfBindPostprocessWheel();
+    zhfWatchDiscover();
     setTimeout(() => { void zhfResumePeopleCrawl(); }, 900);
   }
 

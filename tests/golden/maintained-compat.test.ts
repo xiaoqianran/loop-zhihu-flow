@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { extractMaintainedBody } from "../../scripts/userscript-build-utils";
 import {
   extractFunctionSource,
   legacyFunction,
@@ -11,9 +12,11 @@ import {
 
 type UnknownFunction = (...args: any[]) => any;
 
-const maintainedSource = readFileSync(
-  fileURLToPath(new URL("../../loop-zhihu.js", import.meta.url)),
-  "utf8",
+const maintainedSource = extractMaintainedBody(
+  readFileSync(
+    fileURLToPath(new URL("../../dist/userscript/loop-zhihu-flow.user.js", import.meta.url)),
+    "utf8",
+  ),
 );
 
 function functionNames(source: string): Set<string> {
@@ -41,6 +44,112 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("zhuanlan.zhihu.com");
     expect(maintainedSource).toContain("answer_");
     expect(maintainedSource).toContain("function zhfPackCard(");
+    expect(maintainedSource).toContain("function zhfShouldAbortForHref(");
+    expect(maintainedSource).toContain("function zhfPostprocessKind(");
+    expect(maintainedSource).toContain("function resetAiCanvasRender(");
+    expect(maintainedSource).toContain("URL 丢掉 /answer/id");
+    expect(maintainedSource).toContain("zhfPaintToken");
+    expect(maintainedSource).toContain("builtin-html-reading-folio");
+    expect(maintainedSource).toContain('data-role="zhf-panes"');
+    expect(maintainedSource).toContain("function zhfSelectRun(");
+    expect(maintainedSource).toContain("function zhfShowPane(");
+    expect(maintainedSource).toContain("timeout \" + src");
+    expect(maintainedSource).toContain("切标签绝不能 bump 全局 renderEpoch");
+    expect(maintainedSource).toContain("function zhfGmFetchText(");
+    expect(maintainedSource).toContain("function zhfEvalLibrary(");
+    expect(maintainedSource).toContain("function zhfInitMermaid(");
+    expect(maintainedSource).toContain("function zhfStorageKeys(");
+    expect(maintainedSource).toContain("zhfModelAutosave");
+    expect(maintainedSource).toContain("function zhfWrapFlowDrawerScroll(");
+    expect(maintainedSource).toContain("preventScroll: true");
+    expect(maintainedSource).toContain("function zhfWatchDiscover(");
+    expect(maintainedSource).toContain("zhf-catalog-rail");
+    expect(maintainedSource).toContain("知环显示");
+    expect(maintainedSource).toContain("function zhfOpenLikeCtrlB(");
+    expect(maintainedSource).toContain("function zhfRunFullPipeline(");
+    expect(maintainedSource).toContain("function zhfIsCurrentEntry(");
+    expect(maintainedSource).toContain("is-on");
+    expect(maintainedSource).toContain("function zhfBindPostprocessWheel(");
+    expect(maintainedSource).toContain("xHost.scrollLeft += dx");
+    expect(maintainedSource).toContain("function runAiPostprocessRuns(");
+    expect(maintainedSource).toContain("function zhfPostprocessRank(");
+    expect(maintainedSource).toContain("function zhfAcquireSlot(");
+    expect(maintainedSource).toContain("function zhfRunIsolatedPipeline(");
+    expect(maintainedSource).toContain("空位接下帖");
+    expect(maintainedSource).toContain("Mermaid 与 HTML 同时生成");
+    expect(maintainedSource).toContain("function zhfSetJobProgress(");
+    expect(maintainedSource).toContain("预处理 · ");
+    expect(maintainedSource).toContain("function currentInputPreviewText(");
+    expect(maintainedSource).not.toContain("renderPreprocessCanvas = hush(renderPreprocessCanvas)");
+    expect(maintainedSource).toContain(".zhf-rail-show.is-on{background:#a6e3a1");
+    expect(maintainedSource).toContain("function zhfPersistSession(");
+    expect(maintainedSource).toContain("zhf-session:");
+    expect(maintainedSource).toContain("function zhfMountBilibiliMarkdown(");
+    expect(maintainedSource).toContain("function zhfScheduleMermaid(");
+    expect(maintainedSource).toContain("mountHtmlFolio(pane");
+    expect(maintainedSource).toContain("await renderPreprocessCanvas()");
+    expect(maintainedSource).toContain("function selectPreprocessResult(");
+  });
+
+  it("adapter only aborts AI when the URL names a different item", () => {
+    const extractBvid = (href: string) => {
+      const answer = String(href).match(/\/answer\/(\d+)/);
+      if (answer) return `answer_${answer[1]}`;
+      const article = String(href).match(/\/p\/(\d+)/);
+      return article ? `article_${article[1]}` : "";
+    };
+    const routeVideoKey = (id: string, page: number) =>
+      `${id}:P${Math.max(1, Number(page) || 1)}`;
+    const abort = sourceFunction<(
+      prevHref: string,
+      nextHref: string,
+      lastKey: string,
+    ) => boolean>(maintainedSource, "zhfShouldAbortForHref", {
+      extractBvid,
+      routeVideoKey,
+    });
+    expect(
+      abort(
+        "https://www.zhihu.com/question/1/answer/20",
+        "https://www.zhihu.com/question/1",
+        "answer_20:P1",
+      ),
+    ).toBe(false);
+    expect(
+      abort(
+        "https://www.zhihu.com/question/1/answer/20",
+        "https://www.zhihu.com/question/1/answer/99",
+        "answer_20:P1",
+      ),
+    ).toBe(true);
+  });
+
+  it("adapter keeps mermaid and HTML folio render kinds from crossing", () => {
+    const kind = sourceFunction<
+      (run: { promptId?: string; promptName?: string }, text: string) => string
+    >(maintainedSource, "zhfPostprocessKind", {
+      state: { aiViewingPreprocess: false },
+      currentAiWorkbenchStage: () => "postprocess",
+      DEFAULT_HTML_FOLIO_PROMPT_ID: "builtin-html-reading-folio",
+      DEFAULT_PROMPT_ID: "builtin-mermaid-learning-map",
+    });
+    const mixed =
+      '```mermaid\nflowchart TD\nA["x"]\n```\n<article>plain</article>';
+    expect(kind({ promptId: "builtin-mermaid-learning-map" }, mixed)).toBe(
+      "mermaid",
+    );
+    expect(
+      kind(
+        { promptId: "builtin-html-reading-folio" },
+        '<article class="bsb-folio"><h1>读</h1></article>',
+      ),
+    ).toBe("folio");
+    expect(
+      kind(
+        { promptId: "builtin-mermaid-learning-map" },
+        '```html\n<article class="bsb-folio"></article>\n```',
+      ),
+    ).toBe("mermaid");
   });
 
   it("renders PRE chunk boundary variables in the maintained product path", () => {

@@ -3,17 +3,13 @@ import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Script } from "node:vm";
 
-import {
-  LEGACY_BODY_MARKER,
-  stripUserscriptMetadata,
-} from "./userscript-build-utils";
+import { DIST_USERSCRIPT_RELATIVE, LEGACY_BODY_MARKER } from "./userscript-build-utils";
 
 const projectRoot = process.cwd();
-const outputPath = resolve(projectRoot, "dist/userscript/subbatch.user.js");
-const maintainedSourcePath = resolve(projectRoot, "loop-zhihu.js");
+const outputPath = resolve(projectRoot, DIST_USERSCRIPT_RELATIVE);
 
 const requiredMetadata = [
-  "// @version      6.9.3",
+  "// @version      6.9.18",
   "// @run-at       document-idle",
   "// @match        https://www.zhihu.com/*",
   "// @match        https://zhuanlan.zhihu.com/*",
@@ -49,9 +45,8 @@ function hash(source: string): string {
 }
 
 async function verify(): Promise<void> {
-  const [output, maintainedSource, outputStats] = await Promise.all([
+  const [output, outputStats] = await Promise.all([
     readFile(outputPath, "utf8"),
-    readFile(maintainedSourcePath, "utf8"),
     stat(outputPath),
   ]);
   if (!output.startsWith("// ==UserScript==\n")) {
@@ -66,29 +61,23 @@ async function verify(): Promise<void> {
   if (/^\s*(?:import|export)\s/m.test(output) || /\brequire\s*\(/.test(output)) {
     throw new Error("Output contains a runtime module dependency");
   }
-  new Script(output, { filename: "subbatch.user.js" });
+  new Script(output, { filename: "loop-zhihu-flow.user.js" });
 
   const marker = `${LEGACY_BODY_MARKER}\n`;
   const markerIndex = output.indexOf(marker);
   if (markerIndex < 0) throw new Error("Maintained full-feature runtime marker not found");
   const outputBehaviorBody = output.slice(markerIndex + marker.length);
-  const expectedBehaviorBody = stripUserscriptMetadata(maintainedSource);
-  if (outputBehaviorBody !== expectedBehaviorBody) {
-    throw new Error(
-      `Maintained behavior body mismatch: expected ${hash(expectedBehaviorBody)}, received ${hash(outputBehaviorBody)}`,
-    );
-  }
   for (const capability of requiredCapabilities) {
     if (!outputBehaviorBody.includes(capability)) {
       throw new Error(`Production userscript lost capability marker: ${capability}`);
     }
   }
-  if (outputStats.size <= Buffer.byteLength(maintainedSource)) {
-    throw new Error("Production output is unexpectedly smaller than its maintained source");
+  if (outputStats.size < 200_000) {
+    throw new Error("Production output is unexpectedly small");
   }
 
   console.log(
-    `Verified production ${outputPath}: executable monorepo bootstrap plus exact maintained full-feature runtime (sha256 ${hash(output)})`,
+    `Verified ${outputPath}: executable monorepo bootstrap plus maintained full-feature runtime (sha256 ${hash(output)})`,
   );
 }
 

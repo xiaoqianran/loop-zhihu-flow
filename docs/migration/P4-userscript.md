@@ -6,8 +6,7 @@
 
 | 命令 | 产物 | 构建内容 |
 | --- | --- | --- |
-| `pnpm build:userscript` | `dist/userscript/subbatch.user.js` | **正式发布** — monorepo bootstrap + 完整维护版主体 |
-| `pnpm build:compat-userscript` | `dist/userscript/subbatch.compat.user.js` | 正式构建的字节级别名 |
+| `pnpm build:userscript` | `dist/userscript/loop-zhihu-flow.user.js` | **正式发布** — monorepo bootstrap + 完整维护版主体 |
 | `pnpm build:pure-userscript` | `dist/userscript/subbatch.pure.user.js` | 实验用途 — 仅 monorepo API，尚无产品 boot/UI |
 
 - Legacy Golden Reference：`legacy/Bili-SubBatch-v6.0.2.user.js`（只读，SHA-256 校验）。

@@ -1,7 +1,10 @@
 data/
 node_modules/
 .pnpm-store/
-dist/
+dist/*
+!dist/userscript/
+dist/userscript/*
+!dist/userscript/loop-zhihu-flow.user.js
 coverage/
 *.tsbuildinfo
 *.log

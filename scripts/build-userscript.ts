@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -9,7 +10,10 @@ import {
   userscriptMetadata,
 } from "../apps/userscript/metadata";
 import {
+  DIST_USERSCRIPT_RELATIVE,
   LEGACY_BODY_MARKER,
+  extractMaintainedBody,
+  spliceZhihuAdapter,
   stripUserscriptMetadata,
 } from "./userscript-build-utils";
 
@@ -20,13 +24,12 @@ const legacyPath = resolve(
   projectRoot,
   "legacy/Bili-SubBatch-v6.0.2.user.js",
 );
-const maintainedSourcePath = resolve(projectRoot, "loop-zhihu.js");
+const adapterPath = resolve(projectRoot, "scripts/zhihu-adapter.inc.js");
 const outputDirectory = resolve(projectRoot, "dist/userscript");
 const buildDirectory = resolve(outputDirectory, ".build");
 const bundlePath = resolve(buildDirectory, "subbatch.bundle.js");
-const productionOutputPath = resolve(outputDirectory, "subbatch.user.js");
+const productionOutputPath = resolve(projectRoot, DIST_USERSCRIPT_RELATIVE);
 const pureOutputPath = resolve(outputDirectory, "subbatch.pure.user.js");
-const compatOutputPath = resolve(outputDirectory, "subbatch.compat.user.js");
 const expectedLegacyHash =
   "370FE4B3D3A02D8091CFA40C4298BA3CC2A5F08794D0F4E010DCC0DED0806762";
 
@@ -55,6 +58,33 @@ async function assertLegacyHash(): Promise<Buffer> {
     );
   }
   return legacyBytes;
+}
+
+async function loadMaintainedSource(): Promise<string> {
+  const adapter = await readFile(adapterPath, "utf8");
+  const rootLegacyPath = resolve(projectRoot, "loop-zhihu.js");
+  let source: string;
+  if (existsSync(productionOutputPath)) {
+    const existing = await readFile(productionOutputPath, "utf8");
+    source = `// ==UserScript==\n// ==/UserScript==\n${extractMaintainedBody(existing)}`;
+  } else if (existsSync(rootLegacyPath)) {
+    source = await readFile(rootLegacyPath, "utf8");
+  } else {
+    throw new Error(
+      `No maintained body seed. Restore ${DIST_USERSCRIPT_RELATIVE} or provide loop-bilibili.js and run the port script.`,
+    );
+  }
+  let next = spliceZhihuAdapter(source, adapter);
+  if (!next.includes("zhfAfterBoot();")) {
+    if (!next.includes('scheduleAutoCapture("initial", 180);')) {
+      throw new Error("boot tail not found");
+    }
+    next = next.replace(
+      'scheduleAutoCapture("initial", 180);',
+      'scheduleAutoCapture("initial", 180);\n    zhfAfterBoot();',
+    );
+  }
+  return next;
 }
 
 async function buildBundle(): Promise<string> {
@@ -109,11 +139,9 @@ async function buildPureUserscript(): Promise<void> {
  */
 async function buildCompatUserscript(): Promise<void> {
   await assertLegacyHash();
-  const maintainedSourceBytes = await readFile(maintainedSourcePath);
+  const maintainedSource = await loadMaintainedSource();
   const bootstrap = await buildBundle();
-  const maintainedBody = stripUserscriptMetadata(
-    maintainedSourceBytes.toString("utf8"),
-  );
+  const maintainedBody = stripUserscriptMetadata(maintainedSource);
   const output = [
     renderUserscriptMetadata(userscriptMetadata),
     "",
@@ -125,18 +153,11 @@ async function buildCompatUserscript(): Promise<void> {
     maintainedBody,
   ].join("\n");
 
-  // Until the monorepo composition root owns every product capability, the
-  // official upgrade path must retain the complete maintained behavior body.
-  const installPath = resolve(projectRoot, "userscript/loop-zhihu-flow.user.js");
-  await mkdir(resolve(projectRoot, "userscript"), { recursive: true });
-  await Promise.all([
-    writeFile(productionOutputPath, output, "utf8"),
-    writeFile(compatOutputPath, output, "utf8"),
-    writeFile(installPath, output, "utf8"),
-  ]);
+  await mkdir(outputDirectory, { recursive: true });
+  await writeFile(productionOutputPath, output, "utf8");
   await rm(buildDirectory, { recursive: true, force: true });
   console.log(
-    `Built production ${productionOutputPath}, compat alias, and ${installPath} (${Buffer.byteLength(output)} bytes, sha256 ${sha256(output)})`,
+    `Built ${productionOutputPath} (${Buffer.byteLength(output)} bytes, sha256 ${sha256(output)})`,
   );
 }
 
