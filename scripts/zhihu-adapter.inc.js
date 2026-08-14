@@ -1380,6 +1380,157 @@
     await zhfMountBilibiliMarkdown(host, { id: "ai-content", raw: md, status: "done" }, md);
   }
 
+  function studioMessageHtml(msg) {
+    const role = msg.role === "user" ? "user" : msg.role === "system" ? "system" : "assistant";
+    if (role === "system") {
+      return `<div class="bsb-studio-msg system">${zhfEscape(msg.content || "")}</div>`;
+    }
+    if (role === "user") {
+      return `<div class="bsb-studio-msg user"><span class="bsb-studio-role">你</span><div class="bsb-studio-bubble">${zhfEscape(msg.content || "")}</div></div>`;
+    }
+    const running = msg.status === "running";
+    const source = String(msg.content || "").trim();
+    let body;
+    if (!source) {
+      body = `<div class="bsb-preprocess-reading"><article class="bsb-preprocess-block"><div class="bsb-preprocess-block-head"><span class="bsb-preprocess-block-index">01</span></div><div class="bsb-preprocess-block-body bsb-knowledge-card-body" data-studio-stream>${running ? "正在组织回答…" : ""}</div></article></div>`;
+    } else if (running) {
+      body = `<div class="bsb-preprocess-reading is-streaming"><article class="bsb-preprocess-block"><div class="bsb-preprocess-block-head"><span class="bsb-preprocess-block-index">01</span></div><div class="bsb-preprocess-block-body bsb-knowledge-card-body" data-studio-stream>${zhfEscape(source)}</div></article></div>`;
+    } else if (typeof renderKnowledgeAnswerCards === "function") {
+      body = renderKnowledgeAnswerCards(source);
+    } else {
+      body = `<div class="bsb-preprocess-reading"><article class="bsb-preprocess-block"><div class="bsb-preprocess-block-body bsb-knowledge-card-body">${zhfEscape(source)}</div></article></div>`;
+    }
+    return `<div class="bsb-studio-msg assistant" data-studio-msg="${typeof escapeAttr === "function" ? escapeAttr(msg.id || "") : zhfEscape(msg.id || "")}"><span class="bsb-studio-role">研读</span><div class="bsb-studio-bubble bsb-studio-answer">${body}</div></div>`;
+  }
+
+  async function renderStudioCanvas() {
+    const root = ensurePanel();
+    if (state.ui) state.ui.aiStage = "chat";
+    applyAiWorkbenchStageUi();
+    const host = root.querySelector('[data-role="ai-content"]');
+    const meta = root.querySelector('[data-role="ai-canvas-meta"]');
+    const ctx = typeof studioTranscriptContext === "function" ? studioTranscriptContext() : { source: "" };
+    const route = currentRouteVideoRef();
+    const pack = state.studioLastContextMeta;
+    const bits = [ctx.source];
+    if (route?.bvid) bits.push(route.bvid);
+    if (pack?.compressed) bits.push(`字幕 ${Math.round(pack.original / 100) / 10}k→${Math.round(pack.kept / 100) / 10}k`);
+    if (state.studioMemoryTurns) bits.push(`记忆 ${state.studioMemoryTurns} 轮`);
+    if (meta) meta.textContent = bits.join(" · ");
+    if (!host) return;
+    if (!(state.studioMessages || []).length) {
+      host.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◎</div><strong>对着这一期提问</strong><span>像聊天一样追问正文。超长会按问题压缩，旧对话会折进记忆。输入 <code>/</code> 可压缩、看记忆或清空。</span></div>`;
+      return;
+    }
+    host.innerHTML = `<div class="bsb-studio-thread">${state.studioMessages.map(studioMessageHtml).join("")}</div>`;
+    try {
+      if (typeof ensureKnowledgeRenderLibs === "function") {
+        const last = [...(state.studioMessages || [])].reverse().find((m) => m.role === "assistant" && m.content);
+        await ensureKnowledgeRenderLibs(last?.content || "");
+      }
+      if (typeof hydrateKnowledgeAnswerDom === "function") await hydrateKnowledgeAnswerDom(host);
+    } catch { /* keep cards even if highlight fails */ }
+    const box = root.querySelector('[data-role="ai-md"]');
+    if (box) {
+      state.aiProgScroll = true;
+      box.scrollTop = box.scrollHeight;
+      requestAnimationFrame(() => { state.aiProgScroll = false; });
+    }
+  }
+
+  async function sendStudioChat(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text || state.studioBusy) return;
+    const slash = typeof parseStudioSlashInput === "function" ? parseStudioSlashInput(text) : null;
+    if (slash) {
+      runStudioSlash(slash.cmd.id);
+      return;
+    }
+    const model = getStudioModelConfig();
+    if (!model) {
+      setStatus("没有可用 LLM。请先在设置 → LLM 填写 Base URL / API Key / Model", "err");
+      return;
+    }
+    const ctx = studioTranscriptContext();
+    if (!ctx.text) {
+      setStatus("当前还没有正文，先收入后再提问", "err");
+      return;
+    }
+    const route = currentRouteVideoRef();
+    const userMsg = { id: `u-${Date.now()}`, role: "user", content: text, status: "done" };
+    const botMsg = { id: `a-${Date.now()}`, role: "assistant", content: "", status: "running" };
+    state.studioMessages = [...(state.studioMessages || []), userMsg, botMsg];
+    persistStudioChat();
+    await renderStudioCanvas();
+    refreshStudioMemory();
+    const packed = compressStudioTranscript(
+      ctx.text,
+      [text, ...(state.studioMessages || []).filter((m) => m.role === "user").slice(-3).map((m) => m.content)].join(" "),
+    );
+    state.studioLastContextMeta = packed;
+    const history = state.studioMessages
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .filter((m) => m.id !== botMsg.id && m.content)
+      .slice(-STUDIO_CHAT_KEEP_RECENT)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const memory = String(state.studioMemory || "").trim();
+    const system = [
+      "你在帮用户研读当前这篇知乎正文。只根据提供的正文与压缩记忆回答，不编造没有的事实。",
+      "简体中文。术语、命令、代码可留原文。不确定就明说。",
+      "像对话一样直接答，先给结论，再补必要步骤或边界。不要复述整篇。",
+      "",
+      `<article>${route?.bvid || ""}</article>`,
+      `<context_source>${ctx.source}${packed.compressed ? " · compressed" : ""}</context_source>`,
+      memory ? `<conversation_memory>\n${memory}\n</conversation_memory>` : "",
+      "<article_body>",
+      packed.text,
+      "</article_body>",
+    ].filter(Boolean).join("\n");
+    const runtime = createAiRuntime(`对话 · ${model.name || model.model}`);
+    state.studioRuntime = runtime;
+    state.studioBusy = true;
+    refreshStudioStopUi();
+    let latest = "";
+    try {
+      await new Promise((resolve, reject) => {
+        requestChatCompletion({
+          runtime,
+          baseUrl: model.baseUrl,
+          apiKey: model.apiKey,
+          model: model.model,
+          temperature: model.temperature,
+          maxTokens: model.maxTokens,
+          stream: model.stream !== false,
+          messages: [{ role: "system", content: system }, ...history, { role: "user", content: text }],
+          onStatus() {},
+          onDelta(_delta, full) {
+            latest = String(full || "");
+            botMsg.content = latest;
+            const stream = document.querySelector(`#${PANEL_ID} [data-studio-msg="${botMsg.id}"] [data-studio-stream]`);
+            if (stream) stream.textContent = latest;
+            else void renderStudioCanvas();
+          },
+          onDone(full) { latest = String(full || latest || ""); resolve(); },
+          onError(error) { reject(error instanceof Error ? error : new Error(String(error || "对话失败"))); },
+        });
+      });
+      botMsg.content = latest.trim();
+      botMsg.status = "done";
+      setStatus("对话已回复", "ok");
+    } catch (error) {
+      const stopped = !!runtime.abort;
+      botMsg.content = latest.trim() || (stopped ? "已停止" : String(error?.message || error));
+      botMsg.status = stopped ? "stopped" : "error";
+      setStatus(stopped ? "对话已停止" : `对话失败：${error?.message || error}`, stopped ? "" : "err");
+    } finally {
+      state.studioBusy = false;
+      state.studioRuntime = null;
+      persistStudioChat();
+      await renderStudioCanvas();
+      refreshStudioStopUi();
+    }
+  }
+
   function harvestBvidsFromDom() {
     const seen = new Set();
     const out = [];
@@ -3101,7 +3252,11 @@
       #${PANEL_ID} .bsb-knowledge-composer textarea{font-size:14px;line-height:1.5}
       #${PANEL_ID} .bsb-studio-composer{width:min(40rem,100%);margin-left:auto}
       #${PANEL_ID} .bsb-studio-composer textarea{font-size:14px;line-height:1.5}
-      #${PANEL_ID} .bsb-studio-msg.user .bsb-studio-bubble,#${PANEL_ID} .bsb-studio-msg.assistant .bsb-studio-bubble{font-size:14px;line-height:1.55}
+      #${PANEL_ID} .bsb-studio-msg.user .bsb-studio-bubble{font-size:14px;line-height:1.55}
+      #${PANEL_ID} .bsb-studio-msg.assistant{width:100%;max-width:none;justify-self:stretch}
+      #${PANEL_ID} .bsb-studio-msg.assistant .bsb-studio-bubble,#${PANEL_ID} .bsb-studio-answer{padding:0;background:transparent;border:0;box-shadow:none;font-size:14px;line-height:1.65}
+      #${PANEL_ID} .bsb-studio-answer .bsb-preprocess-reading{margin:0}
+      #${PANEL_ID} .bsb-studio-answer [data-studio-stream]{white-space:pre-wrap}
       #${PANEL_ID} .bsb-studio-slash{left:auto;right:10px;width:min(40rem,calc(100% - 20px))}
       #${PANEL_ID} .bsb-selection-toolbar{font-size:14px}
       #${PANEL_ID} .bsb-mermaid-viewport{max-height:none!important;overflow-x:auto!important;overflow-y:visible!important;overscroll-behavior:auto!important}

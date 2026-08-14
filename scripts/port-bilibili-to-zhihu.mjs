@@ -19,7 +19,7 @@ const adapter = readFileSync(adapterPath, "utf8");
 const header = `// ==UserScript==
 // @name         知环 (loop-zhihu-flow)
 // @namespace    loop-zhihu-flow
-// @version      6.9.22
+// @version      6.9.23
 // @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.9.3 Studio Shell / AI 工作台 / Knowledge / Prompt+LLM / 快捷键；采集改为知乎 DOM（回答·文章·想法·主页全收）。
 // @author       loop-zhihu-flow
 // @match        https://www.zhihu.com/*

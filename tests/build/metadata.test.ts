@@ -6,9 +6,9 @@ import {
 } from "../../apps/userscript/metadata";
 
 describe("Userscript metadata", () => {
-  it("uses Zhihu identity on SubBatch 6.9.22 metadata", () => {
+  it("uses Zhihu identity on SubBatch 6.9.23 metadata", () => {
     const header = renderUserscriptMetadata();
-    expect(userscriptMetadata.version).toBe("6.9.22");
+    expect(userscriptMetadata.version).toBe("6.9.23");
     expect(header).toContain("// @name         知环 (loop-zhihu-flow)");
     expect(header).toContain(
       "// @namespace    https://github.com/xiaoqianran/loop-zhihu-flow",
