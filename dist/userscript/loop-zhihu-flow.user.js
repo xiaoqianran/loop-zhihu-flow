@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知环 (loop-zhihu-flow)
 // @namespace    https://github.com/xiaoqianran/loop-zhihu-flow
-// @version      6.9.21
+// @version      6.9.22
 // @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.9.3 Studio Shell / AI / Knowledge；采集改为知乎 DOM（回答·文章·想法·主页全收）。
 // @author       loop-zhihu-flow
 // @match        https://www.zhihu.com/*
@@ -21,7 +21,7 @@
 // @license      MIT
 // ==/UserScript==
 
-// SubBatch Monorepo runtime bootstrap (6.9.21)
+// SubBatch Monorepo runtime bootstrap (6.9.22)
 // Build mode: compat — includes maintained full-feature behavior body
 var SubBatch = (function(exports) {
   "use strict";
@@ -2447,7 +2447,7 @@ ${prompt.userPromptTemplate}`
   const host = createUserscriptHost();
   const runtime = createUserscriptRuntime(host);
   const SubBatchMonorepo = {
-    version: "6.9.21",
+    version: "6.9.22",
     runtime,
     host,
     /** Entire pure core namespace — preferred bridge target. */
@@ -19099,6 +19099,7 @@ body{padding:48px 20px 80px}
   // ═══════════════════════════════════════════════════════════════════════════
   // ═══════════════════════════════════════════════════════════════════════════
   // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
   // 知环 adapter — 整份保留 Bili SubBatch 6.8.1 产品体，只换采集与路由。
   // 内部仍用 item.bvid 当主键（值是 answer_ / article_ / pin_），字幕 cue 由段落充当。
   // 后声明覆盖同名 function（IIFE 内后写胜出）。
@@ -22193,6 +22194,17 @@ body{padding:48px 20px 80px}
       #${PANEL_ID} .bsb-empty .zhf-rail-steps i{display:block;width:24px;height:3px;border-radius:99px;background:var(--ctp-surface1)}
       #${PANEL_ID} .bsb-empty .zhf-rail-steps i.is-done{background:var(--ctp-blue)}
       #${PANEL_ID} .bsb-empty .zhf-rail-steps i.is-on{background:var(--ctp-mauve)}
+      #${PANEL_ID} .bsb-knowledge-question-card{margin-left:auto;max-width:min(36rem,94%);padding:12px 16px 13px 14px}
+      #${PANEL_ID} .bsb-knowledge-question-card::before{inset:9px 0 9px auto;border-radius:999px 0 0 999px}
+      #${PANEL_ID} .bsb-knowledge-question h3{font-size:14px;line-height:1.5}
+      #${PANEL_ID} .bsb-knowledge-composer{display:flex;justify-content:flex-end}
+      #${PANEL_ID} .bsb-knowledge-composer-box,#${PANEL_ID} .bsb-knowledge-reader .bsb-knowledge-composer-box{width:min(36rem,100%);max-width:min(36rem,100%);margin-left:auto;margin-right:0}
+      #${PANEL_ID} .bsb-knowledge-composer textarea{font-size:14px;line-height:1.5}
+      #${PANEL_ID} .bsb-studio-composer{width:min(40rem,100%);margin-left:auto}
+      #${PANEL_ID} .bsb-studio-composer textarea{font-size:14px;line-height:1.5}
+      #${PANEL_ID} .bsb-studio-msg.user .bsb-studio-bubble,#${PANEL_ID} .bsb-studio-msg.assistant .bsb-studio-bubble{font-size:14px;line-height:1.55}
+      #${PANEL_ID} .bsb-studio-slash{left:auto;right:10px;width:min(40rem,calc(100% - 20px))}
+      #${PANEL_ID} .bsb-selection-toolbar{font-size:14px}
       #${PANEL_ID} .bsb-mermaid-viewport{max-height:none!important;overflow-x:auto!important;overflow-y:visible!important;overscroll-behavior:auto!important}
       #${PANEL_ID} .zhf-mmd-src{overflow:visible!important;max-height:none}
       #zhf-catalog-rail{position:fixed;right:16px;top:96px;z-index:99980;width:272px;max-height:min(72vh,680px);display:flex;flex-direction:column;background:color-mix(in srgb,#1e1e2e 90%,transparent);color:#cdd6f4;border:1px solid #313244;border-radius:16px;box-shadow:0 18px 50px #11111b73;font:12px/1.45 Inter,"PingFang SC","Microsoft YaHei",sans-serif;backdrop-filter:blur(16px) saturate(1.2)}

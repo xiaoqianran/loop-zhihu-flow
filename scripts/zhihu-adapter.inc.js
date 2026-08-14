@@ -3093,6 +3093,17 @@
       #${PANEL_ID} .bsb-empty .zhf-rail-steps i{display:block;width:24px;height:3px;border-radius:99px;background:var(--ctp-surface1)}
       #${PANEL_ID} .bsb-empty .zhf-rail-steps i.is-done{background:var(--ctp-blue)}
       #${PANEL_ID} .bsb-empty .zhf-rail-steps i.is-on{background:var(--ctp-mauve)}
+      #${PANEL_ID} .bsb-knowledge-question-card{margin-left:auto;max-width:min(36rem,94%);padding:12px 16px 13px 14px}
+      #${PANEL_ID} .bsb-knowledge-question-card::before{inset:9px 0 9px auto;border-radius:999px 0 0 999px}
+      #${PANEL_ID} .bsb-knowledge-question h3{font-size:14px;line-height:1.5}
+      #${PANEL_ID} .bsb-knowledge-composer{display:flex;justify-content:flex-end}
+      #${PANEL_ID} .bsb-knowledge-composer-box,#${PANEL_ID} .bsb-knowledge-reader .bsb-knowledge-composer-box{width:min(36rem,100%);max-width:min(36rem,100%);margin-left:auto;margin-right:0}
+      #${PANEL_ID} .bsb-knowledge-composer textarea{font-size:14px;line-height:1.5}
+      #${PANEL_ID} .bsb-studio-composer{width:min(40rem,100%);margin-left:auto}
+      #${PANEL_ID} .bsb-studio-composer textarea{font-size:14px;line-height:1.5}
+      #${PANEL_ID} .bsb-studio-msg.user .bsb-studio-bubble,#${PANEL_ID} .bsb-studio-msg.assistant .bsb-studio-bubble{font-size:14px;line-height:1.55}
+      #${PANEL_ID} .bsb-studio-slash{left:auto;right:10px;width:min(40rem,calc(100% - 20px))}
+      #${PANEL_ID} .bsb-selection-toolbar{font-size:14px}
       #${PANEL_ID} .bsb-mermaid-viewport{max-height:none!important;overflow-x:auto!important;overflow-y:visible!important;overscroll-behavior:auto!important}
       #${PANEL_ID} .zhf-mmd-src{overflow:visible!important;max-height:none}
       #zhf-catalog-rail{position:fixed;right:16px;top:96px;z-index:99980;width:272px;max-height:min(72vh,680px);display:flex;flex-direction:column;background:color-mix(in srgb,#1e1e2e 90%,transparent);color:#cdd6f4;border:1px solid #313244;border-radius:16px;box-shadow:0 18px 50px #11111b73;font:12px/1.45 Inter,"PingFang SC","Microsoft YaHei",sans-serif;backdrop-filter:blur(16px) saturate(1.2)}

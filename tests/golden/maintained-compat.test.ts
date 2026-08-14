@@ -85,6 +85,7 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("{ light:");
     expect(maintainedSource).toContain("function zhfPatchRailEntry(");
     expect(maintainedSource).toContain("function zhfScheduleRail(");
+    expect(maintainedSource).toContain("bsb-knowledge-question-card::before{inset:9px 0 9px auto");
     expect(maintainedSource).toContain("function zhfPersistSession(");
     expect(maintainedSource).toContain("预处理 · ");
     expect(maintainedSource).toContain("function currentInputPreviewText(");

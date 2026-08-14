@@ -27,7 +27,7 @@ const runtime = createUserscriptRuntime(host);
  * maintained 6.9.3 body (`SubBatch.SubBatchMonorepo.bilibili.*`) keeps working.
  */
 const SubBatchMonorepo = {
-  version: "6.9.21",
+  version: "6.9.22",
   runtime,
   host,
   /** Entire pure core namespace — preferred bridge target. */
