@@ -94,6 +94,9 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("预处理 · ");
     expect(maintainedSource).toContain("function currentInputPreviewText(");
     expect(maintainedSource).not.toContain("renderPreprocessCanvas = hush(renderPreprocessCanvas)");
+    expect(maintainedSource).not.toContain("renderAiResultTabs = hush(renderAiResultTabs)");
+    expect(maintainedSource).toContain("function zhfRevealDisplayedResults(");
+    expect(maintainedSource).toContain("function zhfGuardPreprocessCanvas(");
     expect(maintainedSource).toContain("function zhfStageDotsHtml(");
     expect(maintainedSource).toContain("zhf-rail-steps");
     expect(maintainedSource).toContain("function zhfPersistSession(");
