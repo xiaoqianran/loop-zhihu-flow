@@ -75,7 +75,7 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("function zhfPostprocessRank(");
     expect(maintainedSource).toContain("function zhfAcquireSlot(");
     expect(maintainedSource).toContain("function zhfRunIsolatedPipeline(");
-    expect(maintainedSource).toContain("空位接下帖");
+    expect(maintainedSource).toContain("阅读队列");
     expect(maintainedSource).toContain("Mermaid 与 HTML 同时生成");
     expect(maintainedSource).toContain("function zhfSetJobProgress(");
     expect(maintainedSource).toContain("function zhfAdoptDisplayIfEmpty(");
@@ -84,7 +84,8 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("预处理 · ");
     expect(maintainedSource).toContain("function currentInputPreviewText(");
     expect(maintainedSource).not.toContain("renderPreprocessCanvas = hush(renderPreprocessCanvas)");
-    expect(maintainedSource).toContain(".zhf-rail-show.is-on{background:#a6e3a1");
+    expect(maintainedSource).toContain("function zhfStageDotsHtml(");
+    expect(maintainedSource).toContain("zhf-rail-steps");
     expect(maintainedSource).toContain("function zhfPersistSession(");
     expect(maintainedSource).toContain("zhf-session:");
     expect(maintainedSource).toContain("function zhfMountBilibiliMarkdown(");

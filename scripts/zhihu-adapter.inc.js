@@ -1674,6 +1674,11 @@
 
   function zhfScanButtons() {
     document.querySelectorAll(".ContentItem-actions").forEach(zhfAddItemButton);
+    document.querySelectorAll("." + ZHF_BTN).forEach((btn) => {
+      const card = btn.closest(".AnswerItem, .ArticleItem, .PinItem, .ContentItem");
+      const id = card ? zhfPackCard(card).bvid : "";
+      btn.classList.toggle("is-on", !!(id && zhfIsCurrentEntry(id)));
+    });
   }
 
   async function zhfResumePeopleCrawl() {
@@ -1813,7 +1818,8 @@
       if (pre.busy) {
         const content = root.querySelector('[data-role="ai-content"]');
         if (content) {
-          content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span>${zhfEscape(pre.statusText || "处理中")}</span></div>`;
+          const step = pre.stage === "preprocess" || pre.stage === "preprocess-cache" ? 2 : pre.stage === "postprocess" || pre.stage === "done" ? 3 : 1;
+          content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span>${zhfEscape(pre.statusText || "处理中")}</span><span class="zhf-rail-steps" aria-hidden="true">${[1, 2, 3].map((n) => `<i class="${n < step ? "is-done" : n === step ? "is-on" : ""}"></i>`).join("")}</span></div>`;
         }
       } else if ((pre.text || pre.raw) && typeof renderPreprocessCanvas === "function") {
         void renderPreprocessCanvas();
@@ -1849,7 +1855,10 @@
     snap.updatedAt = Date.now();
     state.zhfSessions.set(itemKey, snap);
     const entry = (state.zhfCatalog || []).find((e) => e.id === zhfStripPage(itemKey) || e.key === itemKey);
-    if (entry && entry.status === "running") entry.stageText = snap.preprocessRun.statusText;
+    if (entry && entry.status === "running") {
+      entry.stageText = snap.preprocessRun.statusText;
+      entry.stage = snap.preprocessRun.stage;
+    }
     zhfPaintPreprocessProgress(itemKey, snap.preprocessRun);
     if (opts.rail !== false) zhfRenderRail();
   }
@@ -2684,11 +2693,34 @@
   function zhfRailStatus(entry) {
     const status = typeof entry === "string" ? entry : entry?.status;
     const stage = typeof entry === "object" ? String(entry?.stageText || "") : "";
+    if (zhfIsCurrentEntry(entry?.id) && status === "running") return stage || "正在看 · 处理中";
+    if (zhfIsCurrentEntry(entry?.id) && status === "done") return "正在看";
     if (status === "queued") return "排队";
     if (status === "running") return stage || "处理中";
     if (status === "done") return "已完成";
     if (status === "error") return "失败";
     return "已发现";
+  }
+
+  function zhfStageStep(entry) {
+    const status = entry?.status;
+    const stage = String(entry?.stage || "");
+    if (status === "error") return -1;
+    if (status === "done" || stage === "done") return 3;
+    if (stage === "postprocess") return 3;
+    if (stage === "preprocess" || stage === "preprocess-cache" || stage === "raw-ready") return 2;
+    if (status === "running" || stage === "capture") return 1;
+    if (status === "queued") return 0;
+    return 0;
+  }
+
+  function zhfStageDotsHtml(entry) {
+    if (!entry || entry.status === "seen") return "";
+    const step = zhfStageStep(entry);
+    return `<span class="zhf-rail-steps" aria-hidden="true">${[1, 2, 3].map((n) => {
+      const cls = step < 0 && n === 1 ? "is-err" : n < step ? "is-done" : n === step ? "is-on" : "";
+      return `<i class="${cls}"></i>`;
+    }).join("")}</span>`;
   }
 
   function zhfEnsureRail() {
@@ -2734,24 +2766,43 @@
   function zhfRenderRail() {
     zhfCatalogInit();
     const rail = zhfEnsureRail();
+    const collapsed = rail.classList.contains("is-collapsed");
+    const keepY = rail.querySelector(".zhf-rail-body")?.scrollTop || 0;
     const list = state.zhfCatalog || [];
-    const queued = list.filter((e) => e.status === "queued" || e.status === "running").length;
+    const inflight = Number(state.zhfInflight) || 0;
+    const limit = zhfQueueLimit();
+    const waiting = (state.zhfQueue || []).length;
+    const meter = Math.round((Math.min(inflight, limit) / Math.max(1, limit)) * 100);
+    const foot = inflight
+      ? (waiting ? `${inflight} 篇进行中 · ${waiting} 篇等候` : `${inflight} 篇进行中`)
+      : (waiting ? `${waiting} 篇等候开始` : "空闲");
+    rail.classList.toggle("is-collapsed", collapsed);
     rail.innerHTML = `
-      <button type="button" class="zhf-rail-toggle" data-zhf-rail-toggle>${rail.classList.contains("is-collapsed") ? "目录" : "收起"} · ${list.length}</button>
+      <button type="button" class="zhf-rail-toggle" data-zhf-rail-toggle aria-expanded="${collapsed ? "false" : "true"}">${collapsed ? `知环 · ${list.length}` : "收起"}</button>
       <div class="zhf-rail-body">
-        <div class="zhf-rail-head"><strong>发现的帖子</strong><span>滚动收录 · 点标题定位 · 点「知环显示」才切换面板</span></div>
+        <div class="zhf-rail-head"><strong>阅读队列</strong><span>点标题在知环打开 · 定位回到帖子</span></div>
         <ol class="zhf-rail-list">
-          ${list.map((entry) => `
-            <li class="zhf-rail-item ${zhfIsCurrentEntry(entry.id) ? "is-active" : ""}" data-status="${zhfEscape(entry.status)}">
-              <button type="button" class="zhf-rail-title" data-zhf-jump="${zhfEscape(entry.id)}" title="${zhfEscape(entry.title)}">${zhfEscape(entry.title)}</button>
-              <span class="zhf-rail-meta">${zhfEscape(zhfRailStatus(entry))}</span>
-              <button type="button" class="zhf-rail-show ${zhfIsCurrentEntry(entry.id) ? "is-on" : ""}" data-zhf-show="${zhfEscape(entry.id)}" aria-pressed="${zhfIsCurrentEntry(entry.id) ? "true" : "false"}">知环显示</button>
-            </li>
-          `).join("") || '<li class="zhf-rail-empty">向下滚动，标题会留在这里</li>'}
+          ${list.map((entry) => {
+            const on = zhfIsCurrentEntry(entry.id);
+            return `<li class="zhf-rail-item ${on ? "is-active" : ""}" data-status="${zhfEscape(entry.status)}">
+              <button type="button" class="zhf-rail-main" data-zhf-show="${zhfEscape(entry.id)}" aria-pressed="${on ? "true" : "false"}">
+                <span class="zhf-rail-title">${zhfEscape(entry.title)}</span>
+                ${zhfStageDotsHtml(entry)}
+                <span class="zhf-rail-meta">${zhfEscape(zhfRailStatus(entry))}</span>
+              </button>
+              <button type="button" class="zhf-rail-jump" data-zhf-jump="${zhfEscape(entry.id)}" title="定位到页面上的这篇">定位</button>
+            </li>`;
+          }).join("") || '<li class="zhf-rail-empty">向下滚动，篇目会留在这里</li>'}
         </ol>
-        <div class="zhf-rail-foot">处理 ${Number(state.zhfInflight) || 0}/${zhfQueueLimit()} · 排队 ${queued} · 空位接下帖</div>
+        <div class="zhf-rail-foot">
+          <span>${zhfEscape(foot)}</span>
+          <span class="zhf-rail-meter" aria-hidden="true"><b style="width:${meter}%"></b></span>
+        </div>
       </div>
     `;
+    const body = rail.querySelector(".zhf-rail-body");
+    if (body) body.scrollTop = keepY;
+    zhfScanButtons();
   }
 
   function zhfWatchDiscover() {
@@ -2884,8 +2935,9 @@
     zhfPinItemId(zhfResolveItemId() || zhfStripPage(lastRouteVideoKey));
     const root = typeof ensurePanel === "function" ? ensurePanel() : document.getElementById(PANEL_ID);
     GM_addStyle(`
-      .${ZHF_BTN}{margin-left:10px;border:0;background:none;color:#a99df7;cursor:pointer;font-size:14px;font-weight:650}
-      .${ZHF_BTN}:hover{color:#c4b5fd}
+      .${ZHF_BTN}{margin-left:10px;border:0;background:none;color:#a99df7;cursor:pointer;font-size:13px;font-weight:650;letter-spacing:.01em}
+      .${ZHF_BTN}:hover{color:#cba6f7}
+      .${ZHF_BTN}.is-on{color:#a6e3a1}
       #${PANEL_ID} .zhf-panes{flex:1;min-height:0;overflow:auto}
       #${PANEL_ID} .zhf-pane{display:none;padding:8px 4px 40px}
       #${PANEL_ID} .zhf-pane.is-active{display:block}
@@ -2909,28 +2961,42 @@
       #${PANEL_ID} .bsb-ai-md{display:block!important}
       #${PANEL_ID} .zhf-panes{overflow:visible!important;flex:none!important;min-height:0}
       #${PANEL_ID} .zhf-pane{overflow:visible}
+      #${PANEL_ID} .bsb-empty .zhf-rail-steps{display:flex;gap:4px;justify-content:center;margin-top:14px}
+      #${PANEL_ID} .bsb-empty .zhf-rail-steps i{display:block;width:24px;height:3px;border-radius:99px;background:var(--ctp-surface1)}
+      #${PANEL_ID} .bsb-empty .zhf-rail-steps i.is-done{background:var(--ctp-blue)}
+      #${PANEL_ID} .bsb-empty .zhf-rail-steps i.is-on{background:var(--ctp-mauve)}
       #${PANEL_ID} .bsb-mermaid-viewport{max-height:none!important;overflow-x:auto!important;overflow-y:visible!important;overscroll-behavior:auto!important}
       #${PANEL_ID} .zhf-mmd-src{overflow:visible!important;max-height:none}
-      #zhf-catalog-rail{position:fixed;right:12px;top:88px;z-index:99980;width:280px;max-height:min(70vh,640px);display:flex;flex-direction:column;background:#1e1e2ee6;color:#cdd6f4;border:1px solid #45475a;border-radius:14px;box-shadow:0 12px 40px #11111b73;font:12px/1.45 Inter,"PingFang SC","Microsoft YaHei",sans-serif;backdrop-filter:blur(10px)}
-      #zhf-catalog-rail.is-collapsed{width:auto;max-height:none}
+      #zhf-catalog-rail{position:fixed;right:16px;top:96px;z-index:99980;width:272px;max-height:min(72vh,680px);display:flex;flex-direction:column;background:color-mix(in srgb,#1e1e2e 90%,transparent);color:#cdd6f4;border:1px solid #313244;border-radius:16px;box-shadow:0 18px 50px #11111b73;font:12px/1.45 Inter,"PingFang SC","Microsoft YaHei",sans-serif;backdrop-filter:blur(16px) saturate(1.2)}
+      #zhf-catalog-rail.is-collapsed{width:auto;max-height:none;border-radius:999px}
       #zhf-catalog-rail.is-collapsed .zhf-rail-body{display:none}
-      #zhf-catalog-rail .zhf-rail-toggle{border:0;background:#313244;color:#cdd6f4;padding:8px 12px;border-radius:14px 14px 0 0;cursor:pointer;font-weight:650}
-      #zhf-catalog-rail.is-collapsed .zhf-rail-toggle{border-radius:999px}
-      #zhf-catalog-rail .zhf-rail-body{overflow:auto;padding:8px 10px 10px}
-      #zhf-catalog-rail .zhf-rail-head{margin:0 0 8px}
-      #zhf-catalog-rail .zhf-rail-head strong{display:block;font-size:13px}
-      #zhf-catalog-rail .zhf-rail-head span{color:#a6adc8;font-size:11px}
+      #zhf-catalog-rail .zhf-rail-toggle{border:0;background:transparent;color:#cdd6f4;padding:10px 14px;border-radius:16px 16px 0 0;cursor:pointer;font-weight:650;text-align:left}
+      #zhf-catalog-rail.is-collapsed .zhf-rail-toggle{border-radius:999px;padding:8px 14px;background:#313244}
+      #zhf-catalog-rail .zhf-rail-toggle:hover{color:#cba6f7}
+      #zhf-catalog-rail .zhf-rail-body{overflow:auto;padding:0 10px 12px}
+      #zhf-catalog-rail .zhf-rail-head{margin:0 4px 10px}
+      #zhf-catalog-rail .zhf-rail-head strong{display:block;font-size:13px;letter-spacing:.01em}
+      #zhf-catalog-rail .zhf-rail-head span{color:#7f849c;font-size:11px}
       #zhf-catalog-rail .zhf-rail-list{list-style:none;margin:0;padding:0}
-      #zhf-catalog-rail .zhf-rail-item{display:grid;grid-template-columns:1fr auto;grid-template-rows:auto auto;gap:4px 8px;padding:8px 6px;border-top:1px solid #313244}
-      #zhf-catalog-rail .zhf-rail-item.is-active{background:#31324480;border-radius:8px}
-      #zhf-catalog-rail .zhf-rail-title{grid-column:1/-1;border:0;background:none;color:#cdd6f4;text-align:left;cursor:pointer;font-weight:650;padding:0}
-      #zhf-catalog-rail .zhf-rail-title:hover{color:#cba6f7}
-      #zhf-catalog-rail .zhf-rail-meta{color:#a6adc8;font-size:11px}
-      #zhf-catalog-rail .zhf-rail-show{border:0;background:#313244;color:#cdd6f4;border-radius:999px;padding:4px 10px;cursor:pointer;font-size:12px;font-weight:650}
-      #zhf-catalog-rail .zhf-rail-show:hover{background:#45475a;color:#cba6f7}
-      #zhf-catalog-rail .zhf-rail-show.is-on{background:#a6e3a1;color:#11111b;font-weight:800;box-shadow:0 0 0 2px #94e2d5}
-      #zhf-catalog-rail .zhf-rail-empty{padding:10px 4px;color:#a6adc8}
-      #zhf-catalog-rail .zhf-rail-foot{margin-top:8px;color:#7f849c;font-size:11px}
+      #zhf-catalog-rail .zhf-rail-item{display:grid;grid-template-columns:1fr auto;gap:6px 8px;padding:9px 8px;border-radius:12px}
+      #zhf-catalog-rail .zhf-rail-item + .zhf-rail-item{margin-top:2px}
+      #zhf-catalog-rail .zhf-rail-item.is-active{background:color-mix(in srgb,#cba6f7 12%,#313244);box-shadow:inset 3px 0 0 #cba6f7}
+      #zhf-catalog-rail .zhf-rail-main{grid-column:1;border:0;background:none;color:inherit;text-align:left;padding:0;cursor:pointer;min-width:0}
+      #zhf-catalog-rail .zhf-rail-title{display:block;color:#cdd6f4;font-weight:650;line-height:1.4}
+      #zhf-catalog-rail .zhf-rail-main:hover .zhf-rail-title{color:#cba6f7}
+      #zhf-catalog-rail .zhf-rail-meta{display:block;margin-top:4px;color:#7f849c;font-size:11px}
+      #zhf-catalog-rail .zhf-rail-steps{display:flex;gap:4px;margin-top:7px}
+      #zhf-catalog-rail .zhf-rail-steps i{display:block;width:20px;height:3px;border-radius:99px;background:#45475a}
+      #zhf-catalog-rail .zhf-rail-steps i.is-done{background:#89b4fa}
+      #zhf-catalog-rail .zhf-rail-steps i.is-on{background:#cba6f7}
+      #zhf-catalog-rail .zhf-rail-steps i.is-err{background:#f38ba8}
+      #zhf-catalog-rail .zhf-rail-item[data-status="done"] .zhf-rail-steps i{background:#a6e3a1}
+      #zhf-catalog-rail .zhf-rail-jump{align-self:start;border:0;background:transparent;color:#6c7086;border-radius:8px;padding:3px 7px;cursor:pointer;font-size:11px}
+      #zhf-catalog-rail .zhf-rail-jump:hover{color:#cba6f7;background:#313244}
+      #zhf-catalog-rail .zhf-rail-empty{padding:12px 6px;color:#6c7086}
+      #zhf-catalog-rail .zhf-rail-foot{display:grid;gap:6px;margin:10px 4px 0;color:#7f849c;font-size:11px}
+      #zhf-catalog-rail .zhf-rail-meter{display:block;height:3px;border-radius:99px;background:#313244;overflow:hidden}
+      #zhf-catalog-rail .zhf-rail-meter b{display:block;height:100%;background:#cba6f7;border-radius:99px}
       .zhf-card-flash{outline:2px solid #cba6f7;outline-offset:4px;border-radius:8px}
     `);
     if (root && !root.dataset.zhfModelAutosave) {
