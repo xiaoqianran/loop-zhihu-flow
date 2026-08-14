@@ -78,6 +78,62 @@ export function resolveStableItemId(
   return "";
 }
 
+export function itemIdFromRouteKey(key: string | null | undefined): string {
+  const raw = String(key || "").trim();
+  if (!raw) return "";
+  return raw.replace(/:P\d+$/i, "");
+}
+
+/**
+ * Zhihu question pages often lose `/answer/id` or expose another expanded card.
+ * Resolve the active item without treating those DOM/URL wobbles as a new post.
+ */
+export function resolveSessionItemId(input: {
+  href: string;
+  generationLive?: boolean;
+  sessionItemId?: string;
+  captureItemId?: string;
+  pinnedItemId?: string;
+  transcriptId?: string;
+  selectedId?: string;
+  focusedCardId?: string;
+}): string {
+  const fromUrl = extractBvid(input.href);
+  if (fromUrl) return fromUrl;
+  if (input.generationLive && input.sessionItemId) {
+    return extractBvid(input.sessionItemId) || String(input.sessionItemId);
+  }
+  if (input.captureItemId) {
+    return extractBvid(input.captureItemId) || String(input.captureItemId);
+  }
+  if (input.pinnedItemId) {
+    return extractBvid(input.pinnedItemId) || String(input.pinnedItemId);
+  }
+  if (input.transcriptId) return String(input.transcriptId);
+  if (input.selectedId) return String(input.selectedId);
+  if (input.focusedCardId) return String(input.focusedCardId);
+  return "";
+}
+
+/**
+ * Only an explicit URL that names a *different* answer/article/pin should
+ * tear down an in-flight AI session. Dropping `/answer/id`, query/hash
+ * churn, or expanding another card must not abort.
+ */
+export function shouldAbortAiForZhihuNavigation(input: {
+  prevHref: string;
+  nextHref: string;
+  lastItemKey?: string;
+}): boolean {
+  const nextId = extractBvid(input.nextHref);
+  if (!nextId) return false;
+  const prevId = extractBvid(input.prevHref);
+  const prevKey = prevId
+    ? routeVideoKey(prevId, 1)
+    : String(input.lastItemKey || "");
+  return routeVideoKey(nextId, 1) !== prevKey;
+}
+
 export function extractUrlHints(href: string): ZhihuPageHints {
   const hints: ZhihuPageHints = {
     bvid: "",

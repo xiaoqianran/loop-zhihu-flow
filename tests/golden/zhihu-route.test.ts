@@ -4,8 +4,12 @@ import {
   detectContext,
   extractBvid,
   extractUrlHints,
+  firstNonEmptyStorageValue,
+  resolveSessionItemId,
   resolveStableItemId,
   routeVideoKey,
+  shouldAbortAiForZhihuNavigation,
+  storageKeysFor,
 } from "@subbatch/zhihu";
 
 describe("Zhihu route package", () => {
@@ -65,5 +69,81 @@ describe("Zhihu route package", () => {
     expect(
       resolveStableItemId("https://www.zhihu.com/question/10/answer/20"),
     ).toBe("answer_20");
+  });
+
+  it("does not treat question-page URL drop or another card as a new item", () => {
+    expect(
+      resolveSessionItemId({
+        href: "https://www.zhihu.com/question/10",
+        generationLive: true,
+        sessionItemId: "answer_20",
+        focusedCardId: "answer_99",
+      }),
+    ).toBe("answer_20");
+    expect(
+      resolveSessionItemId({
+        href: "https://www.zhihu.com/question/10",
+        captureItemId: "answer_20",
+        focusedCardId: "answer_99",
+      }),
+    ).toBe("answer_20");
+    expect(
+      resolveSessionItemId({
+        href: "https://www.zhihu.com/question/10",
+        pinnedItemId: "answer_20",
+        focusedCardId: "answer_99",
+      }),
+    ).toBe("answer_20");
+  });
+
+  it("only aborts AI when the URL explicitly names a different item", () => {
+    const answerA = "https://www.zhihu.com/question/10/answer/20";
+    const questionOnly = "https://www.zhihu.com/question/10";
+    const answerB = "https://www.zhihu.com/question/10/answer/99";
+    expect(
+      shouldAbortAiForZhihuNavigation({
+        prevHref: answerA,
+        nextHref: questionOnly,
+        lastItemKey: "answer_20:P1",
+      }),
+    ).toBe(false);
+    expect(
+      shouldAbortAiForZhihuNavigation({
+        prevHref: answerA,
+        nextHref: `${answerA}?utm=1`,
+        lastItemKey: "answer_20:P1",
+      }),
+    ).toBe(false);
+    expect(
+      shouldAbortAiForZhihuNavigation({
+        prevHref: questionOnly,
+        nextHref: answerA,
+        lastItemKey: "answer_20:P1",
+      }),
+    ).toBe(false);
+    expect(
+      shouldAbortAiForZhihuNavigation({
+        prevHref: answerA,
+        nextHref: answerB,
+        lastItemKey: "answer_20:P1",
+      }),
+    ).toBe(true);
+  });
+
+  it("reads LLM profiles from both zhihuan and bili-subbatch storage keys", () => {
+    expect(storageKeysFor("zhihuan-ai-profiles-v1")).toEqual([
+      "zhihuan-ai-profiles-v1",
+      "bili-subbatch-ai-profiles-v1",
+    ]);
+    expect(storageKeysFor("bili-subbatch-studio-model-v1")).toEqual([
+      "bili-subbatch-studio-model-v1",
+      "zhihuan-studio-model-v1",
+    ]);
+    expect(
+      firstNonEmptyStorageValue(
+        storageKeysFor("zhihuan-ai-profiles-v1"),
+        (key) => (key.endsWith("ai-profiles-v1") ? '{"profiles":[]}' : ""),
+      ),
+    ).toBe('{"profiles":[]}');
   });
 });
