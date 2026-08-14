@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知环 (loop-zhihu-flow)
 // @namespace    https://github.com/xiaoqianran/loop-zhihu-flow
-// @version      6.9.20
+// @version      6.9.21
 // @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.9.3 Studio Shell / AI / Knowledge；采集改为知乎 DOM（回答·文章·想法·主页全收）。
 // @author       loop-zhihu-flow
 // @match        https://www.zhihu.com/*
@@ -21,7 +21,7 @@
 // @license      MIT
 // ==/UserScript==
 
-// SubBatch Monorepo runtime bootstrap (6.9.20)
+// SubBatch Monorepo runtime bootstrap (6.9.21)
 // Build mode: compat — includes maintained full-feature behavior body
 var SubBatch = (function(exports) {
   "use strict";
@@ -2108,8 +2108,8 @@ ${prompt.userPromptTemplate}`
     return key === catalogKey(id) || key === id || key.replace(/:P\d+$/i, "") === id;
   }
   const SESSION_CACHE_PREFIX = "zhf-session:";
-  const SESSION_MEMORY_CAP = 8;
-  const SESSION_PERSIST_CAP = 16;
+  const SESSION_MEMORY_CAP = 24;
+  const SESSION_PERSIST_CAP = 24;
   const SESSION_RUN_CHAR_BUDGET = 18e4;
   function sessionCacheKey(itemKey) {
     return `${SESSION_CACHE_PREFIX}${String(itemKey || "").trim()}`;
@@ -2447,7 +2447,7 @@ ${prompt.userPromptTemplate}`
   const host = createUserscriptHost();
   const runtime = createUserscriptRuntime(host);
   const SubBatchMonorepo = {
-    version: "6.9.20",
+    version: "6.9.21",
     runtime,
     host,
     /** Entire pure core namespace — preferred bridge target. */
@@ -19098,6 +19098,7 @@ body{padding:48px 20px 80px}
   // ═══════════════════════════════════════════════════════════════════════════
   // ═══════════════════════════════════════════════════════════════════════════
   // ═══════════════════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════════════════════
   // 知环 adapter — 整份保留 Bili SubBatch 6.8.1 产品体，只换采集与路由。
   // 内部仍用 item.bvid 当主键（值是 answer_ / article_ / pin_），字幕 cue 由段落充当。
   // 后声明覆盖同名 function（IIFE 内后写胜出）。
@@ -19355,11 +19356,43 @@ body{padding:48px 20px 80px}
     return rich ? rich.innerHTML : "";
   }
 
-  function zhfPackCard(item) {
-    zhfExpand(item);
+  function zhfCardId(item) {
+    const known = item?.dataset?.zhfId;
+    if (known) return known;
+    const zop = zhfParseZop(item);
+    const type = zhfItemType(item);
+    if (zop.itemId) {
+      if (type === "article") return `article_${zop.itemId}`;
+      if (type === "pin") return `pin_${zop.itemId}`;
+      return `answer_${zop.itemId}`;
+    }
+    return extractBvid(zhfUrlOf(item));
+  }
+
+  function zhfPackCard(item, opts = {}) {
     const type = zhfItemType(item);
     const url = zhfUrlOf(item);
-    const id = extractBvid(url) || `${type}_${Date.now()}`;
+    const id = zhfCardId(item) || extractBvid(url) || `${type}_${Date.now()}`;
+    if (item?.dataset) item.dataset.zhfId = id;
+    const existing = (state.items || []).find((it) => it.bvid === id);
+    if (opts.light || (existing?.data?.length && existing.subStatus === "ok")) {
+      return existing || {
+        bvid: id,
+        aid: id,
+        title: zhfTitleOf(item),
+        author: zhfAuthorOf(item),
+        page: 1,
+        part: type,
+        url,
+        zhfType: type,
+        data: [],
+        cue_count: 0,
+        subStatus: "empty",
+        lan: "zh-CN",
+        source: "dom",
+      };
+    }
+    zhfExpand(item);
     const html = zhfRichHtml(item);
     const cues = zhfHtmlToCues(html);
     return {
@@ -19388,9 +19421,14 @@ body{padding:48px 20px 80px}
   }
 
   function zhfExtractById(id) {
+    const marked = document.querySelector(`[data-zhf-id="${id}"]`);
+    if (marked) {
+      const packed = zhfPackCard(marked);
+      if (packed.cue_count) return packed;
+    }
     zhfExpand(document);
     for (const card of zhfCards()) {
-      const packed = zhfPackCard(card);
+      const packed = zhfPackCard(card, { light: card.dataset.zhfId && card.dataset.zhfId !== id });
       if (packed.bvid === id && packed.cue_count) return packed;
     }
     const alone = zhfPackStandalone();
@@ -20775,7 +20813,7 @@ body{padding:48px 20px 80px}
     document.querySelectorAll(".ContentItem-actions").forEach(zhfAddItemButton);
     document.querySelectorAll("." + ZHF_BTN).forEach((btn) => {
       const card = btn.closest(".AnswerItem, .ArticleItem, .PinItem, .ContentItem");
-      const id = card ? zhfPackCard(card).bvid : "";
+      const id = card?.dataset?.zhfId || "";
       btn.classList.toggle("is-on", !!(id && zhfIsCurrentEntry(id)));
     });
   }
@@ -20918,7 +20956,16 @@ body{padding:48px 20px 80px}
         const content = root.querySelector('[data-role="ai-content"]');
         if (content) {
           const step = pre.stage === "preprocess" || pre.stage === "preprocess-cache" ? 2 : pre.stage === "postprocess" || pre.stage === "done" ? 3 : 1;
-          content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span>${zhfEscape(pre.statusText || "处理中")}</span><span class="zhf-rail-steps" aria-hidden="true">${[1, 2, 3].map((n) => `<i class="${n < step ? "is-done" : n === step ? "is-on" : ""}"></i>`).join("")}</span></div>`;
+          const hint = content.querySelector("[data-zhf-progress-text]");
+          if (hint) {
+            hint.textContent = pre.statusText || "处理中";
+            content.querySelectorAll(".zhf-rail-steps i").forEach((dot, idx) => {
+              const n = idx + 1;
+              dot.className = n < step ? "is-done" : n === step ? "is-on" : "";
+            });
+          } else {
+            content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>AI 处理正文</strong><span data-zhf-progress-text>${zhfEscape(pre.statusText || "处理中")}</span><span class="zhf-rail-steps" aria-hidden="true">${[1, 2, 3].map((n) => `<i class="${n < step ? "is-done" : n === step ? "is-on" : ""}"></i>`).join("")}</span></div>`;
+          }
         }
       } else if ((pre.text || pre.raw) && typeof renderPreprocessCanvas === "function") {
         void renderPreprocessCanvas();
@@ -20959,7 +21006,8 @@ body{padding:48px 20px 80px}
       entry.stage = snap.preprocessRun.stage;
     }
     zhfPaintPreprocessProgress(itemKey, snap.preprocessRun);
-    if (opts.rail !== false) zhfRenderRail();
+    if (opts.rail === "full") zhfScheduleRail();
+    else zhfPatchRailEntry(zhfStripPage(itemKey));
   }
 
   function zhfCommitJobSnap(itemKey, snap) {
@@ -21387,14 +21435,22 @@ body{padding:48px 20px 80px}
     };
   }
 
+  function zhfLiveSessionKeys() {
+    const keys = [state.zhfDisplayKey];
+    for (const entry of state.zhfCatalog || []) {
+      if (entry.status === "running") keys.push(entry.key || routeVideoKey(entry.id, 1));
+    }
+    return keys.filter(Boolean);
+  }
+
   function zhfEvictMemorySessions(keepKey) {
-    const keep = new Set([keepKey, state.zhfDisplayKey].filter(Boolean));
+    const keep = new Set([keepKey, ...zhfLiveSessionKeys()]);
     const entries = [...state.zhfSessions.entries()];
-    if (entries.length <= 16) return;
+    if (entries.length <= 24) return;
     entries
       .filter(([key]) => !keep.has(key))
       .sort((a, b) => (a[1]?.updatedAt || 0) - (b[1]?.updatedAt || 0))
-      .slice(0, entries.length - 16)
+      .slice(0, entries.length - 24)
       .forEach(([key]) => state.zhfSessions.delete(key));
   }
 
@@ -21421,8 +21477,8 @@ body{padding:48px 20px 80px}
 
   async function zhfEvictPersistSessions() {
     const recs = await zhfListSessionCache();
-    const keep = [zhfSessionCacheKey(state.zhfDisplayKey || "")];
-    const overflow = recs.length - 16;
+    const keep = zhfLiveSessionKeys().map((key) => zhfSessionCacheKey(key));
+    const overflow = recs.length - 24;
     if (overflow <= 0) return;
     recs
       .filter((rec) => !keep.includes(rec.key))
@@ -21431,12 +21487,24 @@ body{padding:48px 20px 80px}
       .forEach((rec) => persistentCacheDelete(rec.key).catch(() => {}));
   }
 
-  async function zhfPersistSession(key, snap) {
-    if (typeof persistentCacheWrite !== "function" || !key) return;
+  async function zhfFlushPersistSession(key, snap) {
+    if (typeof persistentCacheWrite !== "function" || !key || !snap) return;
     const compact = zhfCompactSnap(key, snap);
     if (!compact.runs.length && !compact.preprocessText) return;
     await persistentCacheWrite(zhfSessionCacheKey(key), compact, PREPROCESS_CACHE_TTL_MS);
     await zhfEvictPersistSessions();
+  }
+
+  function zhfPersistSession(key, snap) {
+    if (!key || !snap) return;
+    if (!(state.zhfPersistTimers instanceof Map)) state.zhfPersistTimers = new Map();
+    const prev = state.zhfPersistTimers.get(key);
+    if (prev) clearTimeout(prev);
+    state.zhfPersistTimers.set(key, window.setTimeout(() => {
+      state.zhfPersistTimers.delete(key);
+      const live = state.zhfSessions.get(key) || snap;
+      void zhfFlushPersistSession(key, live);
+    }, 700));
   }
 
   async function zhfLoadSession(key) {
@@ -21535,6 +21603,7 @@ body{padding:48px 20px 80px}
       console.warn("[zhihuan] apply display", error);
     }
     zhfRenderRail();
+    zhfScanButtons();
   }
 
   function zhfRequestDisplay(id, opts = {}) {
@@ -21542,7 +21611,6 @@ body{padding:48px 20px 80px}
     const wasOpen = zhfPanelIsOpen();
     zhfParkLiveSession();
     state.zhfDisplayKey = key;
-    zhfRenderRail();
     zhfApplyDisplay(key);
     if (!wasOpen && !opts.fromUrl) zhfOpenLikeCtrlB();
     else {
@@ -21578,13 +21646,18 @@ body{padding:48px 20px 80px}
       next.status = "done";
       if (prev) prev.status = "done";
     } else {
-      void zhfLoadSession(routeVideoKey(id, 1)).then((loaded) => {
-        if (!loaded || !zhfSessionsHasResult(id)) return;
-        const hit = state.zhfCatalog.find((e) => e.id === id);
-        if (hit && hit.status !== "running") hit.status = "done";
-        state.zhfQueue = (state.zhfQueue || []).filter((qid) => qid !== id);
-        zhfRenderRail();
-      });
+      const skey = routeVideoKey(id, 1);
+      if (!(state.zhfSessionProbed instanceof Set)) state.zhfSessionProbed = new Set();
+      if (!state.zhfSessionProbed.has(skey) && !state.zhfSessions.has(skey)) {
+        state.zhfSessionProbed.add(skey);
+        void zhfLoadSession(skey).then((loaded) => {
+          if (!loaded || !zhfSessionsHasResult(id)) return;
+          const hit = state.zhfCatalog.find((e) => e.id === id);
+          if (hit && hit.status !== "running") hit.status = "done";
+          state.zhfQueue = (state.zhfQueue || []).filter((qid) => qid !== id);
+          zhfPatchRailEntry(id);
+        });
+      }
     }
     const canQueue = opts.enqueue
       && next.status !== "running"
@@ -21598,7 +21671,8 @@ body{padding:48px 20px 80px}
       if (!state.zhfQueue.includes(id)) state.zhfQueue.push(id);
       zhfKickQueue();
     }
-    zhfRenderRail();
+    if (prev) zhfPatchRailEntry(id);
+    else zhfScheduleRail();
     return prev || next;
   }
 
@@ -21850,6 +21924,55 @@ body{padding:48px 20px 80px}
     return rail;
   }
 
+  function zhfScheduleRail() {
+    if (state.zhfRailTimer) return;
+    state.zhfRailTimer = window.setTimeout(() => {
+      state.zhfRailTimer = 0;
+      zhfRenderRail();
+    }, 90);
+  }
+
+  function zhfPatchRailEntry(id) {
+    const rail = document.getElementById("zhf-catalog-rail");
+    const list = rail?.querySelector(".zhf-rail-list");
+    if (!rail || !list) {
+      zhfScheduleRail();
+      return;
+    }
+    const entry = (state.zhfCatalog || []).find((e) => e.id === id);
+    if (!entry) return;
+    const esc = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : String(id).replace(/"/g, "");
+    const main = list.querySelector(`[data-zhf-show="${esc}"]`);
+    const li = main?.closest?.(".zhf-rail-item");
+    if (!li) {
+      zhfScheduleRail();
+      return;
+    }
+    const on = zhfIsCurrentEntry(entry.id);
+    li.classList.toggle("is-active", on);
+    li.dataset.status = entry.status || "";
+    if (main) main.setAttribute("aria-pressed", on ? "true" : "false");
+    const meta = li.querySelector(".zhf-rail-meta");
+    if (meta) meta.textContent = zhfRailStatus(entry);
+    const steps = li.querySelector(".zhf-rail-steps");
+    const nextSteps = zhfStageDotsHtml(entry);
+    if (steps && nextSteps) steps.outerHTML = nextSteps;
+    else if (!steps && nextSteps && main) {
+      const title = main.querySelector(".zhf-rail-title");
+      if (title) title.insertAdjacentHTML("afterend", nextSteps);
+    }
+    const foot = rail.querySelector(".zhf-rail-foot span");
+    const meter = rail.querySelector(".zhf-rail-meter b");
+    const inflight = Number(state.zhfInflight) || 0;
+    const waiting = (state.zhfQueue || []).length;
+    if (foot) {
+      foot.textContent = inflight
+        ? (waiting ? `${inflight} 篇进行中 · ${waiting} 篇等候` : `${inflight} 篇进行中`)
+        : (waiting ? `${waiting} 篇等候开始` : "空闲");
+    }
+    if (meter) meter.style.width = `${Math.round((Math.min(inflight, zhfQueueLimit()) / Math.max(1, zhfQueueLimit())) * 100)}%`;
+  }
+
   function zhfJumpToPost(id) {
     const el = document.querySelector(`[data-zhf-id="${id}"]`)
       || [...document.querySelectorAll(".AnswerItem, .ArticleItem, .PinItem")].find((card) => {
@@ -21901,7 +22024,6 @@ body{padding:48px 20px 80px}
     `;
     const body = rail.querySelector(".zhf-rail-body");
     if (body) body.scrollTop = keepY;
-    zhfScanButtons();
   }
 
   function zhfWatchDiscover() {
@@ -21923,8 +22045,15 @@ body{padding:48px 20px 80px}
       }, { root: null, rootMargin: "120px 0px", threshold: 0.12 });
     }
     scan();
-    new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
-    zhfRenderRail();
+    let scanTimer = 0;
+    new MutationObserver(() => {
+      if (scanTimer) return;
+      scanTimer = window.setTimeout(() => {
+        scanTimer = 0;
+        scan();
+      }, 200);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+    zhfScheduleRail();
   }
 
   function abortAiForAutoNavigation() {

@@ -81,6 +81,11 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("function zhfAdoptDisplayIfEmpty(");
     expect(maintainedSource).toContain("function zhfHydrateDisplayedSession(");
     expect(maintainedSource).toContain("function zhfEnqueueSeenPosts(");
+    expect(maintainedSource).toContain("function zhfPackCard(");
+    expect(maintainedSource).toContain("{ light:");
+    expect(maintainedSource).toContain("function zhfPatchRailEntry(");
+    expect(maintainedSource).toContain("function zhfScheduleRail(");
+    expect(maintainedSource).toContain("function zhfPersistSession(");
     expect(maintainedSource).toContain("预处理 · ");
     expect(maintainedSource).toContain("function currentInputPreviewText(");
     expect(maintainedSource).not.toContain("renderPreprocessCanvas = hush(renderPreprocessCanvas)");

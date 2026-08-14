@@ -1,6 +1,6 @@
 export const SESSION_CACHE_PREFIX = "zhf-session:";
-export const SESSION_MEMORY_CAP = 8;
-export const SESSION_PERSIST_CAP = 16;
+export const SESSION_MEMORY_CAP = 24;
+export const SESSION_PERSIST_CAP = 24;
 export const SESSION_RUN_CHAR_BUDGET = 180_000;
 
 export interface CompactRun {
