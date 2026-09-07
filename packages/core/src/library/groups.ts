@@ -17,6 +17,7 @@ export type LibraryFolderKind = LibraryGroupType | "space";
 export interface LibraryGroupItem {
   bvid?: string;
   page?: number | string;
+  pages?: Array<{ part?: string } | null | undefined> | null;
   title?: string;
   author?: string;
   part?: string;

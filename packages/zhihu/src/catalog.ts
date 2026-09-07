@@ -12,7 +12,8 @@ export interface CatalogEntry {
 }
 
 export const CATALOG_CAP = 80;
-export const DEFAULT_QUEUE_CONCURRENCY = 6;
+export const DEFAULT_QUEUE_CONCURRENCY = 10;
+export const MAX_QUEUE_CONCURRENCY = 10;
 
 export function catalogKey(id: string): string {
   return `${String(id || "").trim()}:P1`;
@@ -71,7 +72,7 @@ export function takeQueueBatch(
 export function clampQueueConcurrency(value: unknown, fallback = DEFAULT_QUEUE_CONCURRENCY): number {
   const n = Math.floor(Number(value));
   if (!Number.isFinite(n)) return fallback;
-  return Math.max(1, Math.min(8, n));
+  return Math.max(1, Math.min(MAX_QUEUE_CONCURRENCY, n));
 }
 
 export function catalogStatusLabel(status: CatalogJobStatus | string): string {

@@ -5,6 +5,12 @@ import {
   userscriptMetadata,
 } from "../../apps/userscript/metadata";
 
+import {
+  ZHIHU_ADAPTER_END,
+  ZHIHU_ADAPTER_START,
+  spliceZhihuAdapter,
+} from "../../scripts/userscript-build-utils";
+
 describe("Userscript metadata", () => {
   it("uses Zhihu identity on SubBatch 6.9.25 metadata", () => {
     const header = renderUserscriptMetadata();
@@ -18,5 +24,25 @@ describe("Userscript metadata", () => {
     expect(header).toContain("// @grant        GM_xmlhttpRequest");
     expect(header).toContain("// @grant        GM_download");
     expect(header).toContain("// @run-at       document-idle");
+  });
+
+  it("injects the Zhihu adapter idempotently", () => {
+    const base = [
+      "(() => {",
+      "  const stable = true;",
+      "",
+      "  function boot() {",
+      "    void stable;",
+      "  }",
+      "})();",
+      "",
+    ].join("\n");
+    const adapter = "  // \u77e5\u73af adapter\n  function adapterEntry() {}";
+    const once = spliceZhihuAdapter(base, adapter);
+    const twice = spliceZhihuAdapter(once, adapter);
+
+    expect(twice).toBe(once);
+    expect(once.split(ZHIHU_ADAPTER_START)).toHaveLength(2);
+    expect(once.split(ZHIHU_ADAPTER_END)).toHaveLength(2);
   });
 });

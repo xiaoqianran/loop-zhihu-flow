@@ -171,7 +171,7 @@ export function resolveSubtitleFileStem(item: SubtitleExportItem | null | undefi
 export function resolveExportFolderName(item: SubtitleExportItem | null | undefined): string {
   const raw = resolveFolderSegments(item);
   if (raw.length > 1) return raw.join(" / ");
-  if (raw.length === 1) return raw[0];
+  if (raw.length === 1) return raw[0] ?? "";
   const folder = String(item?.groupFolder || "").trim();
   if (folder && !/^未知UP\b/.test(folder)) return folder;
   return resolveLibraryFolderLabel(item);
@@ -217,9 +217,10 @@ export function parseExportIndexMd(content: string | null | undefined): Subtitle
       /^(.+?)\s+(space\.bilibili\.com\/\d+\/lists\/\d+)\s+(.+)$/i,
     );
     if (col) {
-      const author = col[1].trim();
-      const shortUrl = col[2].trim();
-      const name = col[3].trim();
+      const [, authorRaw = "", shortUrlRaw = "", nameRaw = ""] = col;
+      const author = authorRaw.trim();
+      const shortUrl = shortUrlRaw.trim();
+      const name = nameRaw.trim();
       map[collectionIndexKey(shortUrl)] = {
         kind: "collection",
         author,
@@ -235,15 +236,16 @@ export function parseExportIndexMd(content: string | null | undefined): Subtitle
       /^(?:(.+?)\s+)?((?:www\.)?bilibili\.com\/video\/(BV[\w]+))\s+(.+)$/i,
     );
     if (vid) {
-      const author = String(vid[1] || "").trim();
-      const bare = String(vid[2] || "").replace(/^https?:\/\//i, "");
+      const [, authorRaw = "", urlRaw = "", bvidRaw = "", nameRaw = ""] = vid;
+      const author = authorRaw.trim();
+      const bare = urlRaw.replace(/^https?:\/\//i, "");
       const short = bare.startsWith("www.")
         ? bare
         : bare.toLowerCase().startsWith("bilibili.com")
           ? `www.${bare}`
           : bare;
-      const bvid = videoIndexKey(vid[3]);
-      const name = vid[4].trim();
+      const bvid = videoIndexKey(bvidRaw);
+      const name = nameRaw.trim();
       map[bvid] = {
         kind: "video",
         author,
@@ -257,8 +259,9 @@ export function parseExportIndexMd(content: string | null | undefined): Subtitle
     // Legacy: BV14u41147YH 标题…
     const m = line.match(/^(BV[\w]+)\s+(.+)$/i);
     if (!m) continue;
-    const normalized = videoIndexKey(m[1]);
-    const legacyName = m[2].trim();
+    const [, bvidRaw = "", legacyNameRaw = ""] = m;
+    const normalized = videoIndexKey(bvidRaw);
+    const legacyName = legacyNameRaw.trim();
     map[normalized] = {
       kind: "video",
       author: "",

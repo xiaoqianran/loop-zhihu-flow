@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   compactSession,
+  patchPreprocessProgress,
   pickSessionsToEvict,
   sessionCacheIsComplete,
   sessionCacheKey,
+  sessionHasResult,
 } from "@subbatch/zhihu";
 
 describe("per-item session cache allocation", () => {
@@ -56,5 +58,45 @@ describe("per-item session cache allocation", () => {
         ["live"],
       ),
     ).toEqual(["a"]);
+  });
+
+  it("uses one result rule for live Map sessions and persisted sessions", () => {
+    const runs = new Map([
+      ["a", { status: "running", raw: "" }],
+      ["b", { status: "running", raw: "已有流式结果" }],
+    ]);
+    expect(sessionHasResult(["a", "b"], runs)).toBe(true);
+    expect(sessionHasResult(["a"], runs)).toBe(false);
+    expect(sessionHasResult([], runs)).toBe(false);
+  });
+
+  it("patches preprocess progress without losing prior chunk state", () => {
+    const first = patchPreprocessProgress(null, {
+      busy: true,
+      stage: "preprocess",
+      statusText: "1/3",
+      completedChunks: 1,
+      totalChunks: 3,
+      raw: "draft",
+    });
+    const second = patchPreprocessProgress(first, {
+      busy: false,
+      status: "done",
+      stage: "done",
+      statusText: "完成",
+      text: "final",
+    });
+    expect(second).toEqual({
+      busy: false,
+      status: "done",
+      statusText: "完成",
+      stage: "done",
+      completedChunks: 1,
+      totalChunks: 3,
+      raw: "draft",
+      text: "final",
+    });
+    expect(first.busy).toBe(true);
+    expect(first.text).toBeUndefined();
   });
 });

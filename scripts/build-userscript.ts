@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -12,9 +11,7 @@ import {
 import {
   DIST_USERSCRIPT_RELATIVE,
   LEGACY_BODY_MARKER,
-  extractMaintainedBody,
   spliceZhihuAdapter,
-  stripUserscriptMetadata,
 } from "./userscript-build-utils";
 
 export type UserscriptBuildMode = "pure" | "compat";
@@ -24,6 +21,7 @@ const legacyPath = resolve(
   projectRoot,
   "legacy/Bili-SubBatch-v6.0.2.user.js",
 );
+const maintainedBodyPath = resolve(projectRoot, "loop-zhihu.js");
 const adapterPath = resolve(projectRoot, "scripts/zhihu-adapter.inc.js");
 const outputDirectory = resolve(projectRoot, "dist/userscript");
 const buildDirectory = resolve(outputDirectory, ".build");
@@ -49,31 +47,34 @@ function parseMode(argv: string[]): UserscriptBuildMode {
   return "pure";
 }
 
-async function assertLegacyHash(): Promise<Buffer> {
+async function assertLegacyHash(): Promise<void> {
   const legacyBytes = await readFile(legacyPath);
-  const legacyHash = createHash("sha256").update(legacyBytes).digest("hex").toUpperCase();
+  const legacyHash = createHash("sha256")
+    .update(legacyBytes)
+    .digest("hex")
+    .toUpperCase();
   if (legacyHash !== expectedLegacyHash) {
     throw new Error(
       `Legacy Golden Reference changed: expected ${expectedLegacyHash}, received ${legacyHash}`,
     );
   }
-  return legacyBytes;
 }
 
-async function loadMaintainedSource(): Promise<string> {
-  const adapter = await readFile(adapterPath, "utf8");
-  const rootLegacyPath = resolve(projectRoot, "loop-zhihu.js");
-  let source: string;
-  if (existsSync(productionOutputPath)) {
-    const existing = await readFile(productionOutputPath, "utf8");
-    source = `// ==UserScript==\n// ==/UserScript==\n${extractMaintainedBody(existing)}`;
-  } else if (existsSync(rootLegacyPath)) {
-    source = await readFile(rootLegacyPath, "utf8");
-  } else {
-    throw new Error(
-      `No maintained body seed. Restore ${DIST_USERSCRIPT_RELATIVE} or provide loop-bilibili.js and run the port script.`,
-    );
+async function loadMaintainedBody(): Promise<string> {
+  const [sourceRaw, adapterRaw] = await Promise.all([
+    readFile(maintainedBodyPath, "utf8"),
+    readFile(adapterPath, "utf8"),
+  ]);
+  const source = sourceRaw.replace(/\r\n/g, "\n");
+  const adapter = adapterRaw.replace(/\r\n/g, "\n");
+
+  if (source.includes("// ==UserScript==")) {
+    throw new Error("loop-zhihu.js must contain maintained body only, without metadata");
   }
+  if (source.includes("  // 知环 adapter") || source.includes("loop-zhihu adapter:start")) {
+    throw new Error("loop-zhihu.js must not embed the Zhihu adapter");
+  }
+
   let next = spliceZhihuAdapter(source, adapter);
   if (!next.includes("zhfAfterBoot();")) {
     if (!next.includes('scheduleAutoCapture("initial", 180);')) {
@@ -98,12 +99,8 @@ async function buildBundle(): Promise<string> {
   return readFile(bundlePath, "utf8");
 }
 
-/**
- * Pure monorepo userscript: apps/userscript + packages/* only.
- * Forbidden: concatenating the full legacy body.
- */
+/** Pure monorepo userscript: apps/userscript + packages/* only. */
 async function buildPureUserscript(): Promise<void> {
-  // Still verify golden hash so drift is caught even on pure builds.
   await assertLegacyHash();
   const bootstrap = await buildBundle();
   if (bootstrap.includes(LEGACY_BODY_MARKER)) {
@@ -117,7 +114,7 @@ async function buildPureUserscript(): Promise<void> {
     renderUserscriptMetadata(userscriptMetadata),
     "",
     `// SubBatch Monorepo pure runtime (${userscriptMetadata.version})`,
-    `// Build mode: pure — no legacy body`,
+    "// Build mode: pure — no legacy body",
     bootstrap.trim(),
     "",
   ].join("\n");
@@ -134,23 +131,24 @@ async function buildPureUserscript(): Promise<void> {
 }
 
 /**
- * Production userscript: monorepo bootstrap + byte-identical maintained body.
- * Safety net while module takeover is incomplete.
+ * Production userscript = metadata + monorepo bootstrap + canonical maintained body.
+ * dist is output only; loop-zhihu.js is the maintained source of truth.
  */
 async function buildCompatUserscript(): Promise<void> {
   await assertLegacyHash();
-  const maintainedSource = await loadMaintainedSource();
-  const bootstrap = await buildBundle();
-  const maintainedBody = stripUserscriptMetadata(maintainedSource);
+  const [maintainedBody, bootstrap] = await Promise.all([
+    loadMaintainedBody(),
+    buildBundle(),
+  ]);
   const output = [
     renderUserscriptMetadata(userscriptMetadata),
     "",
     `// SubBatch Monorepo runtime bootstrap (${userscriptMetadata.version})`,
-    `// Build mode: compat — includes maintained full-feature behavior body`,
+    "// Build mode: compat — includes maintained full-feature behavior body",
     bootstrap.trim(),
     "",
     LEGACY_BODY_MARKER,
-    maintainedBody,
+    maintainedBody.trimStart(),
   ].join("\n");
 
   await mkdir(outputDirectory, { recursive: true });

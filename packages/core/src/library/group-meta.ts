@@ -66,6 +66,37 @@ export interface UserSpaceGroupMeta {
   mid?: string | number;
 }
 
+type UserSpaceStamped<T extends LibraryGroupItem> = T & {
+  author?: string;
+  parentFolder?: string;
+  spaceMid?: string | number;
+};
+
+type SelectionStamped<T extends LibraryGroupItem> = T & {
+  author?: string;
+  videoTitle: string;
+  groupType: "selection";
+  groupKey: string;
+  groupFolder: string;
+  parentFolder?: string;
+  spaceMid?: string | number;
+};
+
+type CollectionStamped<T extends LibraryGroupItem> = T & {
+  author?: string;
+  groupType: "collection";
+  groupKey: string;
+  groupFolder: string;
+  collectionName: string;
+  collectionMid: string;
+  collectionSid: string;
+  collectionShortUrl: string;
+  parentFolder?: string;
+  spaceMid?: string | number;
+};
+
+type GroupMetaStamped<T extends LibraryGroupItem> = T & LibraryGroupItem;
+
 /** Minimal view shape for ugc_season stamping (Bilibili view/detail). */
 export interface UgcSeasonViewLike {
   ugc_season?: {
@@ -98,7 +129,7 @@ function resolveSeriesTitleLocal(item: LibraryGroupItem | null | undefined): str
 export function attachUserSpaceGroupMeta<T extends LibraryGroupItem>(
   items: T[] | null | undefined,
   meta: UserSpaceGroupMeta = {},
-): T[] {
+): UserSpaceStamped<T>[] {
   const list = items || [];
   const author =
     cleanUpName(meta.author)
@@ -108,12 +139,14 @@ export function attachUserSpaceGroupMeta<T extends LibraryGroupItem>(
   if (!author && !mid) return list.map((it) => ({ ...it }));
   const parentFolder = author || String(list[0]?.parentFolder || "").trim();
   return list.map((it) => {
-    const itemAuthor = cleanUpName(it.author) || author;
+    const resolvedAuthor = cleanUpName(it.author) || author || it.author;
+    const resolvedParent = parentFolder || it.parentFolder;
+    const resolvedMid = mid || it.spaceMid;
     return {
       ...it,
-      author: itemAuthor || it.author,
-      parentFolder: parentFolder || it.parentFolder,
-      spaceMid: mid || it.spaceMid,
+      ...(resolvedAuthor ? { author: resolvedAuthor } : {}),
+      ...(resolvedParent ? { parentFolder: resolvedParent } : {}),
+      ...(resolvedMid !== undefined && resolvedMid !== "" ? { spaceMid: resolvedMid } : {}),
     };
   });
 }
@@ -124,7 +157,7 @@ export function attachUserSpaceGroupMeta<T extends LibraryGroupItem>(
  */
 export function attachSpaceLooseVideosMeta<T extends LibraryGroupItem>(
   items: T[] | null | undefined,
-): T[] {
+): GroupMetaStamped<T>[] {
   const list = items || [];
   return list.map((it) => {
     const parent = cleanUpName(it.parentFolder);
@@ -145,7 +178,7 @@ export function attachSpaceLooseVideosMeta<T extends LibraryGroupItem>(
 export function attachSelectionGroupMeta<T extends LibraryGroupItem>(
   items: T[] | null | undefined,
   meta: SelectionGroupMeta = {},
-): T[] {
+): SelectionStamped<T>[] {
   const list = items || [];
   const author = String(meta.author || list[0]?.author || "").trim();
   const videoTitle =
@@ -159,16 +192,19 @@ export function attachSelectionGroupMeta<T extends LibraryGroupItem>(
   const groupFolder = parentFolder
     ? (videoTitle || "未命名视频")
     : buildUpFolderLabel(author, videoTitle);
-  return list.map((it) => ({
-    ...it,
-    author: String(it.author || "").trim() || author,
-    videoTitle,
-    groupType: "selection" as const,
-    groupKey,
-    groupFolder,
-    parentFolder: parentFolder || it.parentFolder,
-    spaceMid: it.spaceMid,
-  }));
+  return list.map((it) => {
+    const resolvedParent = parentFolder || it.parentFolder;
+    return {
+      ...it,
+      author: String(it.author || "").trim() || author,
+      videoTitle,
+      groupType: "selection" as const,
+      groupKey,
+      groupFolder,
+      ...(resolvedParent ? { parentFolder: resolvedParent } : {}),
+      ...(it.spaceMid !== undefined && it.spaceMid !== "" ? { spaceMid: it.spaceMid } : {}),
+    };
+  });
 }
 
 /** Stamp 合集 fields for a list of archives. */
@@ -176,7 +212,7 @@ export function attachCollectionGroupMeta<T extends LibraryGroupItem>(
   items: T[] | null | undefined,
   meta: CollectionGroupMeta = {},
   ctx: CollectionGroupContext = {},
-): T[] {
+): CollectionStamped<T>[] {
   const list = items || [];
   const mid = String(meta.mid || ctx.mid || "").trim();
   const sid = String(meta.season_id || ctx.season_id || "").trim();
@@ -196,27 +232,42 @@ export function attachCollectionGroupMeta<T extends LibraryGroupItem>(
   const groupFolder = parentFolder
     ? (collectionName || "未命名合集")
     : buildUpFolderLabel(author, collectionName);
-  return list.map((it) => ({
-    ...it,
-    author: String(it.author || "").trim() || author,
-    groupType: "collection" as const,
-    groupKey,
-    groupFolder,
-    collectionName,
-    collectionMid: mid,
-    collectionSid: sid,
-    collectionShortUrl: shortUrl,
-    parentFolder: parentFolder || it.parentFolder,
-    spaceMid: it.spaceMid,
-  }));
+  return list.map((it) => {
+    const resolvedParent = parentFolder || it.parentFolder;
+    return {
+      ...it,
+      author: String(it.author || "").trim() || author,
+      groupType: "collection" as const,
+      groupKey,
+      groupFolder,
+      collectionName,
+      collectionMid: mid,
+      collectionSid: sid,
+      collectionShortUrl: shortUrl,
+      ...(resolvedParent ? { parentFolder: resolvedParent } : {}),
+      ...(it.spaceMid !== undefined && it.spaceMid !== "" ? { spaceMid: it.spaceMid } : {}),
+    };
+  });
 }
 
 /** Apply ugc_season from a view payload onto one library item. */
 export function applyUgcSeasonToItem<T extends LibraryGroupItem>(
+  item: T,
+  view: UgcSeasonViewLike | null | undefined,
+): GroupMetaStamped<T>;
+export function applyUgcSeasonToItem(
+  item: null,
+  view: UgcSeasonViewLike | null | undefined,
+): null;
+export function applyUgcSeasonToItem(
+  item: undefined,
+  view: UgcSeasonViewLike | null | undefined,
+): undefined;
+export function applyUgcSeasonToItem<T extends LibraryGroupItem>(
   item: T | null | undefined,
   view: UgcSeasonViewLike | null | undefined,
-): T {
-  if (!item) return item as T;
+): GroupMetaStamped<T> | null | undefined {
+  if (!item) return item;
   if (!view?.ugc_season?.id) return item;
   const season = view.ugc_season;
   const mid = season.mid || view.owner?.mid;
@@ -230,9 +281,11 @@ export function applyUgcSeasonToItem<T extends LibraryGroupItem>(
   const groupFolder = parentFolder
     ? collectionName
     : buildUpFolderLabel(author, collectionName);
+  const resolvedAuthor = author || item.author;
+  const resolvedParent = parentFolder || item.parentFolder;
   return {
     ...item,
-    author: author || item.author,
+    ...(resolvedAuthor ? { author: resolvedAuthor } : {}),
     groupType: "collection",
     groupKey,
     groupFolder,
@@ -240,14 +293,14 @@ export function applyUgcSeasonToItem<T extends LibraryGroupItem>(
     collectionMid: String(mid),
     collectionSid: String(sid),
     collectionShortUrl: shortUrl,
-    parentFolder: parentFolder || item.parentFolder,
+    ...(resolvedParent ? { parentFolder: resolvedParent } : {}),
   };
 }
 
 export function applyUgcSeasonToItems<T extends LibraryGroupItem>(
   items: T[] | null | undefined,
   view: UgcSeasonViewLike | null | undefined,
-): T[] {
+): GroupMetaStamped<T>[] {
   return (items || []).map((it) => applyUgcSeasonToItem(it, view));
 }
 
@@ -281,7 +334,7 @@ function normalizeBvidKey(bvid: string | null | undefined): string {
 export function applySpaceCollectionMembership<T extends LibraryGroupItem>(
   items: T[] | null | undefined,
   collections: SpaceCollectionDescriptor[] | null | undefined,
-): T[] {
+): GroupMetaStamped<T>[] {
   const list = items || [];
   const cols = collections || [];
   if (!list.length || !cols.length) return list.map((it) => ({ ...it }));
@@ -302,12 +355,13 @@ export function applySpaceCollectionMembership<T extends LibraryGroupItem>(
     const key = normalizeBvidKey(it.bvid);
     const col = key ? byBvid.get(key) : undefined;
     if (!col) return { ...it };
+    const author = col.author || it.author;
     const stamped = attachCollectionGroupMeta([it], {
-      mid: col.mid,
-      season_id: col.season_id,
+      ...(col.mid !== undefined ? { mid: col.mid } : {}),
+      ...(col.season_id !== undefined ? { season_id: col.season_id } : {}),
       name: col.name || col.title || "未命名合集",
-      author: col.author || it.author,
-      parentFolder: it.parentFolder,
+      ...(author ? { author } : {}),
+      ...(it.parentFolder ? { parentFolder: it.parentFolder } : {}),
     });
     return stamped[0] || { ...it };
   });
@@ -356,8 +410,8 @@ export function buildGroupMetaPatches(
   if (!author && !groupFolder) return null;
   return {
     groupKey: key,
-    author: author && author !== "未知UP" ? author : undefined,
-    groupFolder: groupFolder && !/^未知UP\b/.test(groupFolder) ? groupFolder : undefined,
+    ...(author && author !== "未知UP" ? { author } : {}),
+    ...(groupFolder && !/^未知UP\b/.test(groupFolder) ? { groupFolder } : {}),
   };
 }
 
@@ -365,7 +419,7 @@ export function buildGroupMetaPatches(
 export function applyGroupMetaPatchToItems<T extends LibraryGroupItem>(
   items: T[] | null | undefined,
   patch: GroupMetaPatch | null | undefined,
-): T[] {
+): GroupMetaStamped<T>[] {
   const list = items || [];
   if (!patch?.groupKey) return list.slice();
   return list.map((row) => {
@@ -386,7 +440,7 @@ export function applyGroupMetaPatchToItems<T extends LibraryGroupItem>(
 export function mergeGroupFields<T extends LibraryGroupItem>(
   target: T,
   source: LibraryGroupItem | null | undefined,
-): T {
+): GroupMetaStamped<T> {
   if (!source) return target;
   const next = { ...target };
   if (source.groupType) next.groupType = source.groupType;

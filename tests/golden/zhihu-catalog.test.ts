@@ -30,7 +30,8 @@ describe("discovered post catalog", () => {
       take: ["answer_1"],
       rest: ["answer_2", "answer_3"],
     });
-    expect(clampQueueConcurrency(99)).toBe(8);
+    expect(clampQueueConcurrency(99)).toBe(10);
+    expect(clampQueueConcurrency("nope")).toBe(10);
     expect(clampQueueConcurrency("nope", 6)).toBe(6);
     expect(catalogStatusLabel("queued")).toBe("排队");
   });

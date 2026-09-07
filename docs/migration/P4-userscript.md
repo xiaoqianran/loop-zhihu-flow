@@ -10,10 +10,26 @@
 | `pnpm build:pure-userscript` | `dist/userscript/subbatch.pure.user.js` | 实验用途 — 仅 monorepo API，尚无产品 boot/UI |
 
 - Legacy Golden Reference：`legacy/Bili-SubBatch-v6.0.2.user.js`（只读，SHA-256 校验）。
-- 正式产物验证：metadata 唯一、无 runtime module 依赖、维护版主体逐字节一致、关键能力标记齐全。
+- Maintained Source：`loop-zhihu.js`（唯一源码，不含 metadata / adapter）；adapter 仅来自 `scripts/zhihu-adapter.inc.js`。
+- `dist/` 是纯输出：正式构建不得读取旧 dist，连续构建必须得到相同 SHA-256。
+- 正式产物验证：metadata 唯一、无 runtime module 依赖、adapter block 唯一、关键能力标记齐全。
 - Pure 验证：不得包含完整维护版主体，也不得作为正式升级产物发布。
 
 P4.5 目标：把生产逻辑逐步从「整包拼接 Legacy」迁移到 monorepo 模块；每迁一个模块先补 `legacy vs new` differential test，再从生产路径删除对应 legacy 实现。当 legacy body 依赖降到 0 时，P4 才算真正完成。
+
+## P2 状态收敛
+
+- `state.zhfSessions` 是按篇 AI Session 的权威状态；所有读取/写入经过 adapter 内的 Session Store 边界。
+- `state.aiRuns` / `aiSessionInput` / `preprocessRun` 等旧字段仅是当前 Session 投给 Studio UI 的兼容视图；`zhfProjectedSessionKey` 明确标识这份视图属于哪一篇。
+- `zhfProjectSessionToLegacy()` 只做 Store → View 投影；可复制的 input / preprocess 对象不与 Session 源对象共享引用。
+- Session 完成判断与 preprocess progress patch 已收进 `packages/zhihu/src/session-cache.ts`，adapter 只负责 DOM、持久化和运行时副作用。
+
+## P3 最终业务状态收口
+
+- `commitAiSessionBusinessState()` 是 maintained AI pipeline 写回当前 Session 的唯一桥；实际 Store 写入统一落到 `zhfCommitLegacyBusinessState()`。
+- 首次分析、单模型重跑、全部重跑、PRE 初始化/完成/失败都会在业务边界显式 commit；`AiRun` 流式对象仍与当前 Session 共享 Map，避免复制实时状态。
+- `aiRaw` / `aiPendingText` / `aiRenderedText` / 当前 tab 等仅属于 Studio 渲染视图，不强行进入 Functional Core。
+- SPA/滚动换帖不再维护第二份“清空全部 AI 状态”实现；`abortAiForAutoNavigation()` 只提交当前 Session，展示切换由 Session Projection 负责。
 
 ## 已抽取并通过差分测试（尚未全部接入产品调用链）
 

@@ -34,7 +34,7 @@ describe("Zhihu route package", () => {
       ).type,
     ).toBe("video");
     expect(detectContext("https://www.zhihu.com/question/1").type).toBe(
-      "collection",
+      "selection",
     );
     expect(detectContext("https://zhuanlan.zhihu.com/p/9").note).toBe(
       "zhuanlan",

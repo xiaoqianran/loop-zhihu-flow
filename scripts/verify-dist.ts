@@ -3,7 +3,12 @@ import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Script } from "node:vm";
 
-import { DIST_USERSCRIPT_RELATIVE, LEGACY_BODY_MARKER } from "./userscript-build-utils";
+import {
+  DIST_USERSCRIPT_RELATIVE,
+  LEGACY_BODY_MARKER,
+  ZHIHU_ADAPTER_END,
+  ZHIHU_ADAPTER_START,
+} from "./userscript-build-utils";
 
 const projectRoot = process.cwd();
 const outputPath = resolve(projectRoot, DIST_USERSCRIPT_RELATIVE);
@@ -67,6 +72,13 @@ async function verify(): Promise<void> {
   const markerIndex = output.indexOf(marker);
   if (markerIndex < 0) throw new Error("Maintained full-feature runtime marker not found");
   const outputBehaviorBody = output.slice(markerIndex + marker.length);
+  const adapterStartCount = outputBehaviorBody.split(ZHIHU_ADAPTER_START).length - 1;
+  const adapterEndCount = outputBehaviorBody.split(ZHIHU_ADAPTER_END).length - 1;
+  if (adapterStartCount !== 1 || adapterEndCount !== 1) {
+    throw new Error(
+      `Production userscript must contain exactly one adapter block (start=${adapterStartCount}, end=${adapterEndCount})`,
+    );
+  }
   for (const capability of requiredCapabilities) {
     if (!outputBehaviorBody.includes(capability)) {
       throw new Error(`Production userscript lost capability marker: ${capability}`);

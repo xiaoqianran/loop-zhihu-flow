@@ -7,6 +7,7 @@
     { "path": "../packages/bilibili" },
     { "path": "../packages/runtime" },
     { "path": "../packages/schemas" },
-    { "path": "../apps/userscript" }
+    { "path": "../apps/userscript" },
+    { "path": "../scripts" }
   ]
 }

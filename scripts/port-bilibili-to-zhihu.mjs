@@ -1,47 +1,20 @@
 /**
- * Ports the full Bili SubBatch 6.8.1 userscript into loop-zhihu-flow.user.js
- * and injects the Zhihu DOM adapter. Re-run after copying a new bilibili.js.
+ * Generates a Zhihu port candidate from loop-bilibili.js for manual review.
+ * Never writes loop-zhihu.js or production dist.
  */
-import { readFileSync, writeFileSync, copyFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const srcBili = join(root, "loop-bilibili.js");
-const dest = join(root, "dist", "userscript", "loop-zhihu-flow.user.js");
-const adapterPath = join(root, "scripts", "zhihu-adapter.inc.js");
+const dest = join(root, "dist", "port", "loop-zhihu.ported.js");
 
-mkdirSync(join(root, "dist", "userscript"), { recursive: true });
-copyFileSync(srcBili, dest);
-let src = readFileSync(dest, "utf8");
-const adapter = readFileSync(adapterPath, "utf8");
-
-const header = `// ==UserScript==
-// @name         知环 (loop-zhihu-flow)
-// @namespace    loop-zhihu-flow
-// @version      6.9.25
-// @description  知乎知识阅读工作台。整份复刻 Bili SubBatch 6.9.3 Studio Shell / AI 工作台 / Knowledge / Prompt+LLM / 快捷键；采集改为知乎 DOM（回答·文章·想法·主页全收）。
-// @author       loop-zhihu-flow
-// @match        https://www.zhihu.com/*
-// @match        https://zhuanlan.zhihu.com/*
-// @icon         https://static.zhihu.com/static/favicon.ico
-// @connect      *
-// @connect      cdn.jsdelivr.net
-// @grant        unsafeWindow
-// @grant        GM_xmlhttpRequest
-// @grant        GM_setClipboard
-// @grant        GM_addStyle
-// @grant        GM_info
-// @grant        GM_setValue
-// @grant        GM_getValue
-// @grant        GM_deleteValue
-// @grant        GM_download
-// @run-at       document-idle
-// @license      MIT
-// ==/UserScript==
-`;
-
-src = src.replace(/^\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==\r?\n/, header);
+mkdirSync(dirname(dest), { recursive: true });
+let src = readFileSync(srcBili, "utf8");
+const metadataEnd = src.indexOf("// ==/UserScript==");
+if (metadataEnd < 0) throw new Error("userscript metadata not found");
+src = src.slice(metadataEnd + "// ==/UserScript==".length).replace(/^\r?\n/, "");
 
 src = src.replace(
   /const PANEL_ID = "bili-subbatch-panel";/,
@@ -78,7 +51,7 @@ for (const [from, to] of Object.entries(keyMap)) {
 }
 
 src = src.replace(
-  /const TYPE_LABEL = \{[\s\S]*?unknown: "未知页面",\n  \};/,
+  /const TYPE_LABEL = \{[\s\S]*?unknown: "未知页面",\n {2}\};/,
   `const TYPE_LABEL = {
     video: "当前这篇",
     selection: "可见卡片",
@@ -160,26 +133,13 @@ src = src.replaceAll("<transcript>", "<article_body>");
 src = src.replaceAll("</transcript>", "</article_body>");
 
 if (!src.includes("  function boot() {")) {
-  throw new Error("boot() not found — refuse to inject adapter");
+  throw new Error("boot() not found in port candidate");
 }
-
-src = src.replace(
-  "  function boot() {",
-  `${adapter}\n\n  function boot() {`,
-);
-
-if (!src.includes('scheduleAutoCapture("initial", 180);')) {
-  throw new Error("boot tail not found");
-}
-src = src.replace(
-  'scheduleAutoCapture("initial", 180);',
-  'scheduleAutoCapture("initial", 180);\n    zhfAfterBoot();',
-);
-if (!src.includes("zhfAfterBoot();")) {
-  throw new Error("failed to hook zhfAfterBoot into boot()");
+if (src.includes("  // \u77e5\u73af adapter")) {
+  throw new Error("port candidate must not embed the runtime adapter");
 }
 
 writeFileSync(dest, src);
 const lines = src.split(/\r?\n/).length;
-console.log(`wrote ${dest}`);
+console.log(`wrote port candidate ${dest}`);
 console.log(`lines=${lines} bytes=${Buffer.byteLength(src)}`);

@@ -35,10 +35,24 @@ import {
   resolveFolderSegments,
   resolveExportFolderSegments,
   upsertCollectionExportIndex,
-  upsertExportIndexMap,
   upsertIndexForExportItem,
   upsertVideoExportIndex,
+  type LibraryFolderGroup,
+  type LibraryGroupItem,
+  type LibraryRenderNode,
 } from "@subbatch/core";
+
+function at<T>(items: readonly T[], index: number): T {
+  const value = items[index];
+  if (value === undefined) throw new Error(`missing test item at index ${index}`);
+  return value;
+}
+
+function folderAt(nodes: readonly LibraryRenderNode[], index = 0): LibraryFolderGroup {
+  const node = at(nodes, index);
+  if (node.type !== "folder") throw new Error(`expected folder at index ${index}`);
+  return node;
+}
 
 describe("subtitle export layout", () => {
   const blenderPart = {
@@ -290,11 +304,10 @@ describe("library folder groups", () => {
     }));
     const nodes = buildLibraryRenderNodes(selection, {});
     expect(nodes).toHaveLength(1);
-    expect(nodes[0].type).toBe("folder");
-    if (nodes[0].type !== "folder") return;
-    expect(nodes[0].folderLabel).toBe("Kurt Blender教程");
-    expect(nodes[0].checkState).toBe("partial");
-    expect(nodes[0].total).toBe(3);
+    const folder = folderAt(nodes);
+    expect(folder.folderLabel).toBe("Kurt Blender教程");
+    expect(folder.checkState).toBe("partial");
+    expect(folder.total).toBe(3);
 
     const items = selection.map((e) => e.item);
     setGroupSelection(items, "selection:BV14u41147YH", true);
@@ -303,8 +316,9 @@ describe("library folder groups", () => {
       items.map((item, index) => ({ item, index })),
       { "selection:BV14u41147YH": true },
     );
-    expect(allNodes[0].type === "folder" && allNodes[0].collapsed).toBe(true);
-    expect(allNodes[0].type === "folder" && allNodes[0].checkState).toBe("all");
+    const allFolder = folderAt(allNodes);
+    expect(allFolder.collapsed).toBe(true);
+    expect(allFolder.checkState).toBe("all");
   });
 
   it("folders same-BV multi-P even without groupType metadata", () => {
@@ -322,12 +336,10 @@ describe("library folder groups", () => {
     }));
     const nodes = buildLibraryRenderNodes(entries, {});
     expect(nodes).toHaveLength(1);
-    expect(nodes[0].type).toBe("folder");
-    if (nodes[0].type === "folder") {
-      expect(nodes[0].groupType).toBe("selection");
-      expect(nodes[0].total).toBe(3);
-      expect(nodes[0].folderLabel).toContain("KurTips");
-    }
+    const folder = folderAt(nodes);
+    expect(folder.groupType).toBe("selection");
+    expect(folder.total).toBe(3);
+    expect(folder.folderLabel).toContain("KurTips");
   });
 
   it("folders 合集 even for a single episode with collection meta", () => {
@@ -352,12 +364,10 @@ describe("library folder groups", () => {
     ];
     const nodes = buildLibraryRenderNodes(entries, {});
     expect(nodes).toHaveLength(1);
-    expect(nodes[0].type).toBe("folder");
-    if (nodes[0].type === "folder") {
-      expect(nodes[0].groupType).toBe("collection");
-      expect(nodes[0].total).toBe(1);
-      expect(nodes[0].folderLabel).toBe("随意Official 分布式教程");
-    }
+    const folder = folderAt(nodes);
+    expect(folder.groupType).toBe("collection");
+    expect(folder.total).toBe(1);
+    expect(folder.folderLabel).toBe("随意Official 分布式教程");
   });
 
   it("folders multiple 合集 episodes sharing collectionSid without groupType", () => {
@@ -391,13 +401,11 @@ describe("library folder groups", () => {
     ];
     const nodes = buildLibraryRenderNodes(entries, {});
     expect(nodes).toHaveLength(1);
-    expect(nodes[0].type).toBe("folder");
-    if (nodes[0].type === "folder") {
-      expect(nodes[0].groupType).toBe("collection");
-      expect(nodes[0].total).toBe(2);
-      expect(nodes[0].checkState).toBe("partial");
-      expect(nodes[0].folderLabel).toContain("分布式教程");
-    }
+    const folder = folderAt(nodes);
+    expect(folder.groupType).toBe("collection");
+    expect(folder.total).toBe(2);
+    expect(folder.checkState).toBe("partial");
+    expect(folder.folderLabel).toContain("分布式教程");
   });
 
   it("attachSelection / attachCollection / ugc_season are pure and reusable", () => {
@@ -409,10 +417,12 @@ describe("library folder groups", () => {
       { author: "KurTips", title: "【Kurt】教程" },
     );
     expect(sel).toHaveLength(2);
-    expect(sel[0].groupType).toBe("selection");
-    expect(sel[0].groupKey).toBe("selection:BV14u41147YH");
-    expect(sel[0].groupFolder).toBe("KurTips 【Kurt】教程");
-    expect(sel[1].videoTitle).toBe("【Kurt】教程");
+    const sel0 = at(sel, 0);
+    const sel1 = at(sel, 1);
+    expect(sel0.groupType).toBe("selection");
+    expect(sel0.groupKey).toBe("selection:BV14u41147YH");
+    expect(sel0.groupFolder).toBe("KurTips 【Kurt】教程");
+    expect(sel1.videoTitle).toBe("【Kurt】教程");
 
     const col = attachCollectionGroupMeta(
       [
@@ -422,10 +432,11 @@ describe("library folder groups", () => {
       { mid: "1", season_id: "2", name: "分布式教程", author: "" },
       { authorHint: "随意Official" },
     );
-    expect(col[0].groupType).toBe("collection");
-    expect(col[0].groupKey).toBe("collection:1/2");
-    expect(col[0].author).toBe("随意Official");
-    expect(col[0].groupFolder).toBe("随意Official 分布式教程");
+    const col0 = at(col, 0);
+    expect(col0.groupType).toBe("collection");
+    expect(col0.groupKey).toBe("collection:1/2");
+    expect(col0.author).toBe("随意Official");
+    expect(col0.groupFolder).toBe("随意Official 分布式教程");
 
     const stamped = applyUgcSeasonToItem(
       { bvid: "BV1qms", title: "某一集", author: "" },
@@ -456,9 +467,11 @@ describe("library folder groups", () => {
       ],
       patch,
     );
-    expect(patched[0].author).toBe("随意Official");
-    expect(patched[0].groupFolder).toBe("随意Official 分布式教程");
-    expect(patched[1].author).toBe("X");
+    const patched0 = at(patched, 0);
+    const patched1 = at(patched, 1);
+    expect(patched0.author).toBe("随意Official");
+    expect(patched0.groupFolder).toBe("随意Official 分布式教程");
+    expect(patched1.author).toBe("X");
 
     const merged = mergeGroupFields(
       { bvid: "A", title: "t" },
@@ -538,10 +551,9 @@ describe("library folder groups", () => {
     ];
     const nodes = buildLibraryRenderNodes(entries, {});
     expect(nodes.map((n) => n.type)).toEqual(["item", "folder"]);
-    if (nodes[1].type === "folder") {
-      expect(nodes[1].children).toHaveLength(2);
-      expect(nodes[1].checkState).toBe("partial");
-    }
+    const folder = folderAt(nodes, 1);
+    expect(folder.children).toHaveLength(2);
+    expect(folder.checkState).toBe("partial");
   });
 
   it("个人主页: UP top folder nests singles / 选集 / 合集; download path mirrors", () => {
@@ -572,42 +584,47 @@ describe("library folder groups", () => {
     expect(space.every((it) => String(it.spaceMid) === "12345")).toBe(true);
 
     // Expand multi-P under space → leaf folder without re-prefixing UP
-    const withSel = [
-      space[0],
-      ...attachSelectionGroupMeta([space[1], space[2]], {
+    const withSel: LibraryGroupItem[] = [
+      at(space, 0),
+      ...attachSelectionGroupMeta([at(space, 1), at(space, 2)], {
         author: "示例UP",
         title: "完整教程",
       }),
-      ...attachCollectionGroupMeta([space[3], space[4]], {
+      ...attachCollectionGroupMeta([at(space, 3), at(space, 4)], {
         mid: "12345",
         season_id: "99",
         name: "进阶合集",
         author: "示例UP",
       }),
     ];
-    expect(withSel[1].groupFolder).toBe("完整教程");
-    expect(withSel[1].parentFolder).toBe("示例UP");
-    expect(withSel[3].groupFolder).toBe("进阶合集");
-    expect(withSel[3].parentFolder).toBe("示例UP");
+    const selected0 = at(withSel, 1);
+    const collection0 = at(withSel, 3);
+    expect(selected0.groupFolder).toBe("完整教程");
+    expect(selected0.parentFolder).toBe("示例UP");
+    expect(collection0.groupFolder).toBe("进阶合集");
+    expect(collection0.parentFolder).toBe("示例UP");
 
     // 散视频进「视频」桶
     const withLoose = attachSpaceLooseVideosMeta(withSel);
+    const loose0 = at(withLoose, 0);
+    const loose1 = at(withLoose, 1);
+    const loose3 = at(withLoose, 3);
     // Path segments
-    expect(resolveFolderSegments(withLoose[0])).toEqual(["示例UP", SPACE_LOOSE_VIDEOS_FOLDER]);
-    expect(resolveFolderSegments(withLoose[1])).toEqual(["示例UP", "完整教程"]);
-    expect(resolveFolderSegments(withLoose[3])).toEqual(["示例UP", "进阶合集"]);
+    expect(resolveFolderSegments(loose0)).toEqual(["示例UP", SPACE_LOOSE_VIDEOS_FOLDER]);
+    expect(resolveFolderSegments(loose1)).toEqual(["示例UP", "完整教程"]);
+    expect(resolveFolderSegments(loose3)).toEqual(["示例UP", "进阶合集"]);
 
     // Download paths
-    expect(buildSubtitleExportRelativePath(withLoose[0], "txt")).toBe(
+    expect(buildSubtitleExportRelativePath(loose0, "txt")).toBe(
       `${SUBTITLE_EXPORT_ROOT}/${safePathSegment("示例UP")}/${safePathSegment(SPACE_LOOSE_VIDEOS_FOLDER)}/${joinFileName("日常随拍", "txt")}`,
     );
-    expect(buildSubtitleExportRelativePath(withLoose[1], "txt")).toBe(
+    expect(buildSubtitleExportRelativePath(loose1, "txt")).toBe(
       `${SUBTITLE_EXPORT_ROOT}/${safePathSegment("示例UP")}/${safePathSegment("完整教程")}/${joinFileName("P1开场", "txt")}`,
     );
-    expect(buildSubtitleExportRelativePath(withLoose[3], "txt")).toBe(
+    expect(buildSubtitleExportRelativePath(loose3, "txt")).toBe(
       `${SUBTITLE_EXPORT_ROOT}/${safePathSegment("示例UP")}/${safePathSegment("进阶合集")}/${joinFileName("合集第1集", "txt")}`,
     );
-    expect(resolveExportFolderSegments(withLoose[1])).toEqual([
+    expect(resolveExportFolderSegments(loose1)).toEqual([
       safePathSegment("示例UP"),
       safePathSegment("完整教程"),
     ]);
@@ -616,14 +633,13 @@ describe("library folder groups", () => {
     const entries = withLoose.map((item, index) => ({ item, index }));
     const nodes = buildLibraryRenderNodes(entries, {});
     expect(nodes).toHaveLength(1);
-    expect(nodes[0].type).toBe("folder");
-    if (nodes[0].type !== "folder") return;
-    expect(nodes[0].groupType).toBe("space");
-    expect(nodes[0].folderLabel).toBe("示例UP");
-    expect(nodes[0].groupKey).toBe("space:12345");
-    expect(nodes[0].total).toBe(5);
-    expect(nodes[0].nodes).toBeDefined();
-    const nested = nodes[0].nodes || [];
+    const spaceFolder = folderAt(nodes);
+    expect(spaceFolder.groupType).toBe("space");
+    expect(spaceFolder.folderLabel).toBe("示例UP");
+    expect(spaceFolder.groupKey).toBe("space:12345");
+    expect(spaceFolder.total).toBe(5);
+    expect(spaceFolder.nodes).toBeDefined();
+    const nested = spaceFolder.nodes || [];
     expect(nested.every((n) => n.type === "folder")).toBe(true);
     expect(nested).toHaveLength(3);
     const labels = nested.map((n) => (n.type === "folder" ? n.folderLabel : ""));
@@ -649,8 +665,9 @@ describe("library folder groups", () => {
       [{ bvid: "BV1", title: "a", author: "KurTips" }],
       { mid: "1" },
     );
-    expect(stamped[0].parentFolder).toBe("KurTips");
-    expect(stamped[0].spaceMid).toBe("1");
+    const stamped0 = at(stamped, 0);
+    expect(stamped0.parentFolder).toBe("KurTips");
+    expect(stamped0.spaceMid).toBe("1");
   });
 
   it("applySpaceCollectionMembership migrates matching BVs into 合集 under UP", () => {
@@ -675,35 +692,38 @@ describe("library folder groups", () => {
     expect(stats).toEqual({ matched: 2, collectionCount: 1 });
 
     const migrated = applySpaceCollectionMembership(space, collections);
-    expect(migrated[0].groupType).toBe("collection");
-    expect(migrated[0].collectionName).toBe("进阶合集");
-    expect(migrated[0].collectionSid).toBe("99");
-    expect(migrated[0].collectionShortUrl).toBe("space.bilibili.com/12345/lists/99");
-    expect(migrated[0].parentFolder).toBe("示例UP");
-    expect(migrated[0].groupFolder).toBe("进阶合集");
-    expect(resolveFolderSegments(migrated[0])).toEqual(["示例UP", "进阶合集"]);
-    expect(buildSubtitleExportRelativePath(migrated[0], "txt")).toBe(
+    const migrated0 = at(migrated, 0);
+    expect(migrated0.groupType).toBe("collection");
+    expect(migrated0.collectionName).toBe("进阶合集");
+    expect(migrated0.collectionSid).toBe("99");
+    expect(migrated0.collectionShortUrl).toBe("space.bilibili.com/12345/lists/99");
+    expect(migrated0.parentFolder).toBe("示例UP");
+    expect(migrated0.groupFolder).toBe("进阶合集");
+    expect(resolveFolderSegments(migrated0)).toEqual(["示例UP", "进阶合集"]);
+    expect(buildSubtitleExportRelativePath(migrated0, "txt")).toBe(
       `${SUBTITLE_EXPORT_ROOT}/${safePathSegment("示例UP")}/${safePathSegment("进阶合集")}/${joinFileName("合集里的视频", "txt")}`,
     );
 
     // 未命中的散视频归入 UP/视频
     const withLoose = attachSpaceLooseVideosMeta(migrated);
-    expect(withLoose[1].groupType).toBe("single");
-    expect(withLoose[1].collectionSid).toBeFalsy();
-    expect(withLoose[1].groupFolder).toBe(SPACE_LOOSE_VIDEOS_FOLDER);
-    expect(resolveFolderSegments(withLoose[1])).toEqual(["示例UP", SPACE_LOOSE_VIDEOS_FOLDER]);
+    const loose1 = at(withLoose, 1);
+    const loose2 = at(withLoose, 2);
+    expect(loose1.groupType).toBe("single");
+    expect(loose1.collectionSid).toBeFalsy();
+    expect(loose1.groupFolder).toBe(SPACE_LOOSE_VIDEOS_FOLDER);
+    expect(resolveFolderSegments(loose1)).toEqual(["示例UP", SPACE_LOOSE_VIDEOS_FOLDER]);
 
-    expect(withLoose[2].groupType).toBe("collection");
-    expect(withLoose[2].collectionShortUrl).toContain("/lists/99");
+    expect(loose2.groupType).toBe("collection");
+    expect(loose2.collectionShortUrl).toContain("/lists/99");
 
     const nodes = buildLibraryRenderNodes(
       withLoose.map((item, index) => ({ item, index })),
       {},
     );
     expect(nodes).toHaveLength(1);
-    if (nodes[0].type !== "folder") return;
-    expect(nodes[0].groupType).toBe("space");
-    const nested = nodes[0].nodes || [];
+    const spaceFolder = folderAt(nodes);
+    expect(spaceFolder.groupType).toBe("space");
+    const nested = spaceFolder.nodes || [];
     // 「视频」文件夹 + 合集文件夹
     expect(nested.every((n) => n.type === "folder")).toBe(true);
     const looseFolder = nested.find((n) => n.type === "folder" && n.folderLabel === SPACE_LOOSE_VIDEOS_FOLDER);

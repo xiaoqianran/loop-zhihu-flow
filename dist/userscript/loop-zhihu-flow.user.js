@@ -546,7 +546,7 @@ var SubBatch = (function(exports) {
   function resolveExportFolderName(item) {
     const raw = resolveFolderSegments(item);
     if (raw.length > 1) return raw.join(" / ");
-    if (raw.length === 1) return raw[0];
+    if (raw.length === 1) return raw[0] ?? "";
     const folder = String(item?.groupFolder || "").trim();
     if (folder && !/^未知UP\b/.test(folder)) return folder;
     return resolveLibraryFolderLabel(item);
@@ -576,9 +576,10 @@ var SubBatch = (function(exports) {
         /^(.+?)\s+(space\.bilibili\.com\/\d+\/lists\/\d+)\s+(.+)$/i
       );
       if (col) {
-        const author = col[1].trim();
-        const shortUrl = col[2].trim();
-        const name = col[3].trim();
+        const [, authorRaw = "", shortUrlRaw = "", nameRaw = ""] = col;
+        const author = authorRaw.trim();
+        const shortUrl = shortUrlRaw.trim();
+        const name = nameRaw.trim();
         map[collectionIndexKey(shortUrl)] = {
           kind: "collection",
           author,
@@ -591,11 +592,12 @@ var SubBatch = (function(exports) {
         /^(?:(.+?)\s+)?((?:www\.)?bilibili\.com\/video\/(BV[\w]+))\s+(.+)$/i
       );
       if (vid) {
-        const author = String(vid[1] || "").trim();
-        const bare = String(vid[2] || "").replace(/^https?:\/\//i, "");
+        const [, authorRaw = "", urlRaw = "", bvidRaw2 = "", nameRaw = ""] = vid;
+        const author = authorRaw.trim();
+        const bare = urlRaw.replace(/^https?:\/\//i, "");
         const short = bare.startsWith("www.") ? bare : bare.toLowerCase().startsWith("bilibili.com") ? `www.${bare}` : bare;
-        const bvid = videoIndexKey(vid[3]);
-        const name = vid[4].trim();
+        const bvid = videoIndexKey(bvidRaw2);
+        const name = nameRaw.trim();
         map[bvid] = {
           kind: "video",
           author,
@@ -607,8 +609,9 @@ var SubBatch = (function(exports) {
       }
       const m = line.match(/^(BV[\w]+)\s+(.+)$/i);
       if (!m) continue;
-      const normalized = videoIndexKey(m[1]);
-      const legacyName = m[2].trim();
+      const [, bvidRaw = "", legacyNameRaw = ""] = m;
+      const normalized = videoIndexKey(bvidRaw);
+      const legacyName = legacyNameRaw.trim();
       map[normalized] = {
         kind: "video",
         author: "",
@@ -792,12 +795,14 @@ var SubBatch = (function(exports) {
     if (!author && !mid) return list.map((it) => ({ ...it }));
     const parentFolder = author || String(list[0]?.parentFolder || "").trim();
     return list.map((it) => {
-      const itemAuthor = cleanUpName(it.author) || author;
+      const resolvedAuthor = cleanUpName(it.author) || author || it.author;
+      const resolvedParent = parentFolder || it.parentFolder;
+      const resolvedMid = mid || it.spaceMid;
       return {
         ...it,
-        author: itemAuthor || it.author,
-        parentFolder: parentFolder || it.parentFolder,
-        spaceMid: mid || it.spaceMid
+        ...resolvedAuthor ? { author: resolvedAuthor } : {},
+        ...resolvedParent ? { parentFolder: resolvedParent } : {},
+        ...resolvedMid !== void 0 && resolvedMid !== "" ? { spaceMid: resolvedMid } : {}
       };
     });
   }
@@ -825,16 +830,19 @@ var SubBatch = (function(exports) {
     const groupKey = bvid ? `selection:${bvid}` : "selection:unknown";
     const parentFolder = inheritParentFolder(list, meta.parentFolder);
     const groupFolder = parentFolder ? videoTitle || "未命名视频" : buildUpFolderLabel(author, videoTitle);
-    return list.map((it) => ({
-      ...it,
-      author: String(it.author || "").trim() || author,
-      videoTitle,
-      groupType: "selection",
-      groupKey,
-      groupFolder,
-      parentFolder: parentFolder || it.parentFolder,
-      spaceMid: it.spaceMid
-    }));
+    return list.map((it) => {
+      const resolvedParent = parentFolder || it.parentFolder;
+      return {
+        ...it,
+        author: String(it.author || "").trim() || author,
+        videoTitle,
+        groupType: "selection",
+        groupKey,
+        groupFolder,
+        ...resolvedParent ? { parentFolder: resolvedParent } : {},
+        ...it.spaceMid !== void 0 && it.spaceMid !== "" ? { spaceMid: it.spaceMid } : {}
+      };
+    });
   }
   function attachCollectionGroupMeta(items, meta = {}, ctx = {}) {
     const list = items || [];
@@ -846,19 +854,22 @@ var SubBatch = (function(exports) {
     const groupKey = mid && sid ? `collection:${mid}/${sid}` : `collection:${shortUrl || collectionName}`;
     const parentFolder = inheritParentFolder(list, meta.parentFolder || ctx.parentFolder);
     const groupFolder = parentFolder ? collectionName || "未命名合集" : buildUpFolderLabel(author, collectionName);
-    return list.map((it) => ({
-      ...it,
-      author: String(it.author || "").trim() || author,
-      groupType: "collection",
-      groupKey,
-      groupFolder,
-      collectionName,
-      collectionMid: mid,
-      collectionSid: sid,
-      collectionShortUrl: shortUrl,
-      parentFolder: parentFolder || it.parentFolder,
-      spaceMid: it.spaceMid
-    }));
+    return list.map((it) => {
+      const resolvedParent = parentFolder || it.parentFolder;
+      return {
+        ...it,
+        author: String(it.author || "").trim() || author,
+        groupType: "collection",
+        groupKey,
+        groupFolder,
+        collectionName,
+        collectionMid: mid,
+        collectionSid: sid,
+        collectionShortUrl: shortUrl,
+        ...resolvedParent ? { parentFolder: resolvedParent } : {},
+        ...it.spaceMid !== void 0 && it.spaceMid !== "" ? { spaceMid: it.spaceMid } : {}
+      };
+    });
   }
   function applyUgcSeasonToItem(item, view) {
     if (!item) return item;
@@ -873,9 +884,11 @@ var SubBatch = (function(exports) {
     const groupKey = `collection:${mid}/${sid}`;
     const parentFolder = cleanUpName(item.parentFolder);
     const groupFolder = parentFolder ? collectionName : buildUpFolderLabel(author, collectionName);
+    const resolvedAuthor = author || item.author;
+    const resolvedParent = parentFolder || item.parentFolder;
     return {
       ...item,
-      author: author || item.author,
+      ...resolvedAuthor ? { author: resolvedAuthor } : {},
       groupType: "collection",
       groupKey,
       groupFolder,
@@ -883,7 +896,7 @@ var SubBatch = (function(exports) {
       collectionMid: String(mid),
       collectionSid: String(sid),
       collectionShortUrl: shortUrl,
-      parentFolder: parentFolder || item.parentFolder
+      ...resolvedParent ? { parentFolder: resolvedParent } : {}
     };
   }
   function applyUgcSeasonToItems(items, view) {
@@ -914,12 +927,13 @@ var SubBatch = (function(exports) {
       const key = normalizeBvidKey(it.bvid);
       const col = key ? byBvid.get(key) : void 0;
       if (!col) return { ...it };
+      const author = col.author || it.author;
       const stamped = attachCollectionGroupMeta([it], {
-        mid: col.mid,
-        season_id: col.season_id,
+        ...col.mid !== void 0 ? { mid: col.mid } : {},
+        ...col.season_id !== void 0 ? { season_id: col.season_id } : {},
         name: col.name || col.title || "未命名合集",
-        author: col.author || it.author,
-        parentFolder: it.parentFolder
+        ...author ? { author } : {},
+        ...it.parentFolder ? { parentFolder: it.parentFolder } : {}
       });
       return stamped[0] || { ...it };
     });
@@ -950,8 +964,8 @@ var SubBatch = (function(exports) {
     if (!author && !groupFolder) return null;
     return {
       groupKey: key,
-      author: author && author !== "未知UP" ? author : void 0,
-      groupFolder: groupFolder && !/^未知UP\b/.test(groupFolder) ? groupFolder : void 0
+      ...author && author !== "未知UP" ? { author } : {},
+      ...groupFolder && !/^未知UP\b/.test(groupFolder) ? { groupFolder } : {}
     };
   }
   function applyGroupMetaPatchToItems(items, patch) {
@@ -1969,7 +1983,7 @@ ${prompt.userPromptTemplate}`
     }
     if (/\/question\/\d+/.test(path)) {
       const ctx = {
-        type: "collection",
+        type: "selection",
         source: "auto",
         page: 1,
         note: "question"
@@ -2046,7 +2060,8 @@ ${prompt.userPromptTemplate}`
     return null;
   }
   const CATALOG_CAP = 80;
-  const DEFAULT_QUEUE_CONCURRENCY = 6;
+  const DEFAULT_QUEUE_CONCURRENCY = 10;
+  const MAX_QUEUE_CONCURRENCY = 10;
   function catalogKey(id) {
     return `${String(id || "").trim()}:P1`;
   }
@@ -2092,7 +2107,7 @@ ${prompt.userPromptTemplate}`
   function clampQueueConcurrency(value, fallback = DEFAULT_QUEUE_CONCURRENCY) {
     const n = Math.floor(Number(value));
     if (!Number.isFinite(n)) return fallback;
-    return Math.max(1, Math.min(8, n));
+    return Math.max(1, Math.min(MAX_QUEUE_CONCURRENCY, n));
   }
   function catalogStatusLabel(status) {
     if (status === "queued") return "排队";
@@ -2143,9 +2158,33 @@ ${prompt.userPromptTemplate}`
   }
   function sessionCacheIsComplete(session) {
     if (!session?.runs?.length) return false;
-    return session.runs.some(
-      (run) => run.status === "done" || String(run.raw || "").trim().length > 0
-    );
+    return session.runs.some(sessionRunHasResult);
+  }
+  function sessionRunHasResult(run) {
+    return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
+  }
+  function sessionHasResult(runOrder, runs) {
+    if (!runs) return false;
+    return (runOrder || []).some((id) => sessionRunHasResult(runs.get(id)));
+  }
+  function patchPreprocessProgress(current, patch) {
+    const prev = current || {};
+    const next = {
+      ...prev,
+      busy: patch.busy != null ? !!patch.busy : !!prev.busy,
+      status: patch.status || prev.status || "running",
+      statusText: patch.statusText || prev.statusText || "",
+      stage: patch.stage || prev.stage || ""
+    };
+    if (patch.completedChunks != null) next.completedChunks = patch.completedChunks;
+    else if (prev.completedChunks != null) next.completedChunks = prev.completedChunks;
+    if (patch.totalChunks != null) next.totalChunks = patch.totalChunks;
+    else if (prev.totalChunks != null) next.totalChunks = prev.totalChunks;
+    if (patch.raw !== void 0) next.raw = patch.raw;
+    else if (prev.raw !== void 0) next.raw = prev.raw;
+    if (patch.text !== void 0) next.text = patch.text;
+    else if (prev.text !== void 0) next.text = prev.text;
+    return next;
   }
   function pickSessionsToEvict(items, cap, keepKeys = []) {
     const keep = new Set(keepKeys.filter(Boolean));
@@ -2158,6 +2197,7 @@ ${prompt.userPromptTemplate}`
     __proto__: null,
     CATALOG_CAP,
     DEFAULT_QUEUE_CONCURRENCY,
+    MAX_QUEUE_CONCURRENCY,
     SESSION_CACHE_PREFIX,
     SESSION_MEMORY_CAP,
     SESSION_PERSIST_CAP,
@@ -2182,6 +2222,7 @@ ${prompt.userPromptTemplate}`
     itemIdFromRouteKey,
     itemUrlFromId,
     parseSeconds,
+    patchPreprocessProgress,
     pickHintIds,
     pickSessionsToEvict,
     resolveSessionItemId,
@@ -2190,6 +2231,8 @@ ${prompt.userPromptTemplate}`
     routeVideoKey,
     sessionCacheIsComplete,
     sessionCacheKey,
+    sessionHasResult,
+    sessionRunHasResult,
     shouldAbortAiForZhihuNavigation,
     storageKeysFor,
     takeQueueBatch,
@@ -2515,6 +2558,12 @@ ${prompt.userPromptTemplate}`
 })({});
 
 // ---- SubBatch maintained full-feature compatibility runtime ----
+/**
+ * Canonical maintained compatibility body for loop-zhihu-flow.
+ * Source only: no userscript metadata and no injected Zhihu adapter.
+ * Production build composes this file with apps/userscript and scripts/zhihu-adapter.inc.js.
+ */
+
 
 /**
  * v6.9.13 — 后台最多 10 路并行：空位自动接下帖；每篇仍是预处理 → Mermaid → HTML。
@@ -5516,6 +5565,11 @@ ${prompt.userPromptTemplate}`
     aiSessionSeq: 0,
     // 当前批次已经组装好的共享输入。单模型/全部重新生成直接复用，不重新抓字幕。
     aiSessionInput: null,
+    // 知环按篇 Session 是权威状态；上面的 ai*/preprocessRun 仅是当前篇投给旧 Studio UI 的视图。
+    zhfSessions: new Map(),
+    zhfDisplayKey: "",
+    zhfProjectedSessionKey: "",
+    zhfPinnedItemId: "",
     aiBusy: false, // true while any model run is active
     aiAbort: false, // stop-all / subtitle preparation flag
     aiRaw: "", // active result markdown buffer (legacy rendering bridge)
@@ -15508,6 +15562,13 @@ ${prompt.userPromptTemplate}`
     };
   }
 
+  function commitAiSessionBusinessState() {
+    if (typeof zhfCommitLegacyBusinessState === "function") {
+      return zhfCommitLegacyBusinessState();
+    }
+    return null;
+  }
+
   function summarizeAiRuns(prefix = "全部产物生成结束") {
     setAiBusy(anyAiRunBusy());
     if (anyAiRunBusy()) return;
@@ -15516,6 +15577,7 @@ ${prompt.userPromptTemplate}`
     const done = runs.filter((run) => run.status === "done").length;
     const failed = runs.filter((run) => run.status === "error").length;
     const stopped = runs.filter((run) => run.status === "stopped").length;
+    commitAiSessionBusinessState();
     setStatus(`${prefix} · 成功 ${done} · 失败 ${failed} · 停止 ${stopped}`, failed ? "err" : "ok");
   }
 
@@ -15545,6 +15607,7 @@ ${prompt.userPromptTemplate}`
     replacement.sourceBvids = [...(input.commonMeta.sourceBvids || [])];
     state.aiRuns.set(runId, replacement);
     state.aiActiveRunId = runId;
+    commitAiSessionBusinessState();
     syncActiveRunBridge(replacement);
     renderAiResultTabs();
     await selectAiRun(runId);
@@ -15589,6 +15652,7 @@ ${prompt.userPromptTemplate}`
     }) || state.aiRunOrder[0] || "";
     state.aiActiveTaskId = getActiveAiRun()?.taskId || state.aiActiveTaskId;
     state.aiSessionInput = cloneAiSessionInput(input, sessionId);
+    commitAiSessionBusinessState();
     syncActiveRunBridge(getActiveAiRun());
     renderAiResultTabs();
     setAiBusy(true);
@@ -17771,6 +17835,7 @@ body{padding:48px 20px 80px}
       completedChunks: 0,
       settings: { ...settings },
     };
+    commitAiSessionBusinessState();
     state.aiViewingPreprocess = true;
     renderAiResultTabs();
     setAiBusy(true);
@@ -17847,6 +17912,7 @@ body{padding:48px 20px 80px}
       state.preprocessRun.status = "done";
       state.preprocessRun.statusText = `完成 · ${items.length} 个视频 · ${jobs.length} 个新分块 · 缓存 ${hits} · 并发 ${settings.concurrency}`;
       state.preprocessRun.busy = false;
+      commitAiSessionBusinessState();
       renderAiResultTabs();
       if (currentAiWorkbenchStage() === "preprocess" && state.aiInputView === "processed") renderPreprocessCanvas().catch(() => {});
       return state.preprocessRun.raw;
@@ -17857,6 +17923,7 @@ body{padding:48px 20px 80px}
       state.preprocessRun.status = userStopped ? "stopped" : "error";
       state.preprocessRun.statusText = userStopped ? "已停止" : `失败 · ${String(error?.message || error).slice(0, 80)}`;
       state.preprocessRun.busy = false;
+      commitAiSessionBusinessState();
       renderAiResultTabs();
       throw error;
     }
@@ -18105,6 +18172,7 @@ body{padding:48px 20px 80px}
     }
     state.aiActiveTaskId = taskPlans[0]?.task?.id || "";
     state.aiActiveRunId = state.aiRunOrder.find((id) => state.aiRuns.get(id)?.taskId === state.aiActiveTaskId) || state.aiRunOrder[0] || "";
+    commitAiSessionBusinessState();
     syncActiveRunBridge(getActiveAiRun());
     renderAiResultTabs();
     setAiBusy(true);
@@ -18165,6 +18233,7 @@ body{padding:48px 20px 80px}
         preprocessEnabled: !!state.preprocessEnabled,
         commonMeta,
       }, sessionId);
+      commitAiSessionBusinessState();
       state.aiRunOrder.forEach((id) => {
         const run = state.aiRuns.get(id);
         if (run) run.sourceBvids = [...sourceBvids];
@@ -18199,6 +18268,7 @@ body{padding:48px 20px 80px}
       // 原始批次的 finally 绝不能把新实例标记为“未完成”或解除其 busy。
       if (sessionId === state.aiSessionSeq) {
         setAiBusy(anyAiRunBusy());
+        commitAiSessionBusinessState();
         if (!anyAiRunBusy()) state.aiAbort = false;
         if (state.aiPaintRaf) { cancelAnimationFrame(state.aiPaintRaf); state.aiPaintRaf = 0; }
         if (state.aiPaintTimer) { clearTimeout(state.aiPaintTimer); state.aiPaintTimer = 0; }
@@ -18794,44 +18864,10 @@ body{padding:48px 20px 80px}
     }, Math.max(0, Number(delay) || 0));
   }
 
-  function abortAiForAutoNavigation(nextRouteKey = "") {
-    // 即使上一批已经生成结束，也必须让旧视频的输入/预处理稿立即失效。
-    // 否则 B 站 SPA 换视频时抽屉会继续展示第一个视频的规范化稿。
-    state.aiSessionSeq += 1;
-    if (state.aiBusy) {
-      state.aiAbort = true;
-      abortAllAiRuns();
-    }
-    state.aiSessionInput = null;
-    state.preprocessRun = null;
-    // 强制回到原始正文视图，避免新视频仍停留在「规范化稿」空态。
-    state.aiInputView = "raw";
-    state.aiViewingPreprocess = false;
-    state.aiRuns = new Map();
-    state.aiRunOrder = [];
-    state.aiActiveRunId = "";
-    state.aiActiveTaskId = "";
-    state.aiRaw = "";
-    state.aiRenderedText = "";
-    state.aiPendingText = "";
-    state.knowledgeRailOpen = false;
-    hideKnowledgeSelectionToolbar();
-    renderKnowledgeRail().catch(() => {});
-    setAiBusy(false);
-    renderAiResultTabs();
-    renderAiInputDrawer();
-    refreshAiChips();
-    abortStudioRequest();
-    state.studioBusy = false;
-    state.studioRuntime = null;
-    loadStudioChat(nextRouteKey);
-    if (currentAiWorkbenchStage() === "preprocess") renderPreprocessCanvas().catch(() => {});
-    else if (currentAiWorkbenchStage() === "chat") renderStudioCanvas();
-    const root = document.getElementById(PANEL_ID);
-    const content = root?.querySelector('[data-role="ai-content"]');
-    if (content && currentAiWorkbenchStage() === "postprocess") {
-      content.innerHTML = `<div class="bsb-empty"><div class="bsb-empty-ico">◌</div><strong>当前视频已切换</strong><span>${nextRouteKey ? escapeHtml(nextRouteKey) + " · " : ""}正在读取当前字幕，旧视频 AI 结果已解除绑定</span></div>`;
-    }
+  function abortAiForAutoNavigation(_nextRouteKey = "") {
+    // 知环按篇保存 Session；滚动/SPA 换帖只提交当前业务状态，不能拆掉后台生成。
+    // 新页面展示由 zhfApplyDisplay() 重新投影对应 Session，避免旧结果串页。
+    commitAiSessionBusinessState();
   }
 
   /**
@@ -19079,29 +19115,7 @@ body{padding:48px 20px 80px}
     refreshContextUI();
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════════════════════
+  // ---- loop-zhihu adapter:start ----
   // ═══════════════════════════════════════════════════════════════════════════
   // 知环 adapter — 整份保留 Bili SubBatch 6.8.1 产品体，只换采集与路由。
   // 内部仍用 item.bvid 当主键（值是 answer_ / article_ / pin_），字幕 cue 由段落充当。
@@ -19111,13 +19125,33 @@ body{padding:48px 20px 80px}
   const ZHF_BTN = "zhf-item-btn";
   const ZHF_CRAWL_KEY = "zhihuan.crawl";
 
+  function zhfMonorepoApi(namespace) {
+    try {
+      const root = typeof SubBatch !== "undefined" ? SubBatch?.SubBatchMonorepo : null;
+      return root?.[namespace] || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function zhfPureCall(namespace, name, ...args) {
+    const fn = zhfMonorepoApi(namespace)?.[name];
+    if (typeof fn !== "function") {
+      throw new Error(`[zhihuan] monorepo ${namespace}.${name} unavailable`);
+    }
+    return fn(...args);
+  }
+
+  function zhfPureValue(namespace, name) {
+    const value = zhfMonorepoApi(namespace)?.[name];
+    if (value === undefined) {
+      throw new Error(`[zhihuan] monorepo ${namespace}.${name} unavailable`);
+    }
+    return value;
+  }
+
   function zhfStorageKeys(key) {
-    const k = String(key || "");
-    if (!k) return [];
-    const keys = [k];
-    if (k.startsWith("zhihuan-")) keys.push(`bili-subbatch-${k.slice(8)}`);
-    if (k.startsWith("bili-subbatch-")) keys.push(`zhihuan-${k.slice(14)}`);
-    return [...new Set(keys)];
+    return zhfPureCall("zhihu", "storageKeysFor", key);
   }
 
   function storageGet(key, fallback) {
@@ -19149,7 +19183,7 @@ body{padding:48px 20px 80px}
   }
 
   function zhfStripPage(key) {
-    return String(key || "").replace(/:P\d+$/i, "");
+    return zhfPureCall("zhihu", "itemIdFromRouteKey", key);
   }
 
   function zhfPinItemId(id) {
@@ -19168,6 +19202,8 @@ body{padding:48px 20px 80px}
   }
 
   function zhfSessionBoundId() {
+    const projectedKey = String(state.zhfProjectedSessionKey || "").trim();
+    if (projectedKey) return zhfStripPage(projectedKey);
     if (zhfGenerationLive()) {
       const fromInput = String(state.aiSessionInput?.vars?.bvid || "").split(",")[0].trim();
       if (fromInput) return extractBvid(fromInput) || fromInput;
@@ -19189,30 +19225,21 @@ body{padding:48px 20px 80px}
   }
 
   function zhfShouldAbortForHref(prevHref, nextHref, lastKey) {
-    const nextId = extractBvid(nextHref);
-    if (!nextId) return false;
-    const prevId = extractBvid(prevHref);
-    const prevKey = prevId ? routeVideoKey(prevId, 1) : String(lastKey || "");
-    return routeVideoKey(nextId, 1) !== prevKey;
+    return zhfPureCall("zhihu", "shouldAbortAiForZhihuNavigation", {
+      prevHref,
+      nextHref,
+      lastItemKey: lastKey,
+    });
   }
 
   function zhfPostprocessKind(run, text) {
-    if (state.aiViewingPreprocess) return "markdown";
-    if (typeof currentAiWorkbenchStage === "function" && currentAiWorkbenchStage() !== "postprocess") {
-      return "markdown";
-    }
-    const id = String(run?.promptId || "");
-    const name = String(run?.promptName || "");
-    if (id === DEFAULT_HTML_FOLIO_PROMPT_ID || /html-reading-folio/i.test(id)) return "folio";
-    if (id === DEFAULT_PROMPT_ID || /mermaid-learning-map/i.test(id)) return "mermaid";
-    if (/html|阅读页|folio/i.test(name) && !/mermaid/i.test(name)) return "folio";
-    if (/mermaid|图谱/i.test(name)) return "mermaid";
-    const raw = String(text || "");
-    if (/```mermaid\s*\n/i.test(raw) && !/```html\s*\n/i.test(raw)) return "markdown";
-    if (/<article\b[^>]*class=(["'])[^"']*\bbsb-folio\b/i.test(raw) || /```html\s*\n[\s\S]*bsb-folio/i.test(raw)) {
-      return "folio";
-    }
-    return "markdown";
+    return zhfPureCall("core", "postprocessRenderKind", {
+      promptId: run?.promptId,
+      promptName: run?.promptName,
+      text,
+      stage: typeof currentAiWorkbenchStage === "function" ? currentAiWorkbenchStage() : "",
+      viewingPreprocess: !!state.aiViewingPreprocess,
+    });
   }
 
   function zhfPaintToken() {
@@ -19237,18 +19264,7 @@ body{padding:48px 20px 80px}
   }
 
   function extractBvid(text) {
-    if (!text) return "";
-    const value = String(text).trim();
-    if (!value) return "";
-    const ready = value.match(/^(answer|article|pin)_(\d+)$/i);
-    if (ready) return `${ready[1].toLowerCase()}_${ready[2]}`;
-    const ans = value.match(/\/answer\/(\d+)/i);
-    if (ans) return `answer_${ans[1]}`;
-    const pin = value.match(/\/pin\/(\d+)/i);
-    if (pin) return `pin_${pin[1]}`;
-    const art = value.match(/zhuanlan\.zhihu\.com\/p\/(\d+)/i) || value.match(/\/p\/(\d+)/);
-    if (art && /zhuanlan|article|\/p\/\d+/i.test(value)) return `article_${art[1]}`;
-    return "";
+    return zhfPureCall("zhihu", "extractBvid", text);
   }
 
   function zhfUrlFromId(id) {
@@ -19457,77 +19473,16 @@ body{padding:48px 20px 80px}
   }
 
   function extractPageHints(u) {
-    const hints = {
-      bvid: "",
-      mid: "",
-      season_id: "",
-      media_id: "",
-      keyword: "",
-      fromVideoPath: false,
-    };
-    try {
-      if (!u) u = new URL(location.href);
-    } catch {
-      return hints;
-    }
-    hints.bvid = extractBvid(u.href) || "";
-    hints.keyword = (u.searchParams.get("q") || u.searchParams.get("query") || u.searchParams.get("keyword") || "").trim();
-    const people = u.pathname.match(/\/people\/([^/]+)/);
-    if (people) hints.mid = decodeURIComponent(people[1]);
-    const col = u.pathname.match(/\/collection\/(\d+)/);
-    if (col) hints.media_id = col[1];
-    const qid = u.pathname.match(/\/question\/(\d+)/);
-    if (qid) hints.season_id = qid[1];
-    if (/\/answer\/|zhuanlan\.zhihu\.com\/p\/|\/pin\//i.test(u.href)) hints.fromVideoPath = true;
-    return hints;
+    const href = u?.href || location.href;
+    return zhfPureCall("zhihu", "extractUrlHints", href);
   }
 
   function pickHintIds(hints) {
-    const o = {};
-    if (hints.mid) o.mid = hints.mid;
-    if (hints.season_id) o.season_id = hints.season_id;
-    if (hints.media_id) o.media_id = hints.media_id;
-    if (hints.bvid) o.bvid = hints.bvid;
-    if (hints.keyword) o.keyword = hints.keyword;
-    return o;
+    return zhfPureCall("zhihu", "pickHintIds", hints);
   }
 
   function detectContext(href) {
-    let u;
-    try { u = new URL(href || location.href); } catch { return { type: "unknown", source: "auto" }; }
-    const host = u.hostname.toLowerCase();
-    const path = u.pathname;
-    const hints = extractPageHints(u);
-
-    if (host === "zhuanlan.zhihu.com" && /\/p\/\d+/.test(path)) {
-      return { type: "video", source: "auto", bvid: extractBvid(u.href), page: 1, note: "zhuanlan" };
-    }
-    if (/\/question\/\d+\/answer\/\d+/.test(path)) {
-      return { type: "video", source: "auto", bvid: extractBvid(u.href), page: 1, season_id: zhfQuestionId() || hints.season_id, note: "answer" };
-    }
-    if (/\/question\/\d+/.test(path)) {
-      return { type: "selection", source: "auto", season_id: (path.match(/\/question\/(\d+)/) || [])[1], bvid: extractBvid(u.href), page: 1, note: "question" };
-    }
-    if (/\/pin\/\d+/.test(path)) {
-      return { type: "video", source: "auto", bvid: extractBvid(u.href), page: 1, note: "pin" };
-    }
-    const people = path.match(/^\/people\/([^/]+)/);
-    if (people) {
-      const mid = decodeURIComponent(people[1]);
-      return { type: "user", source: "auto", mid, note: "people" };
-    }
-    if (/\/collection\/(\d+)/.test(path)) {
-      return { type: "favorite", source: "auto", media_id: path.match(/\/collection\/(\d+)/)[1] };
-    }
-    if (/\/search/.test(path)) {
-      const keyword = hints.keyword;
-      if (keyword) return { type: "search", source: "auto", keyword, page: 1 };
-      return { type: "unknown", source: "auto" };
-    }
-    if (hints.bvid) {
-      return { type: "video", source: "auto", bvid: hints.bvid, page: 1, note: "dom_id" };
-    }
-    return { type: "unknown", source: "auto", ...pickHintIds(hints) };
+    return zhfPureCall("zhihu", "detectContext", href || location.href);
   }
 
   function formatCtxBits(ctx) {
@@ -19544,7 +19499,7 @@ body{padding:48px 20px 80px}
   }
 
   function routeVideoKey(bvid, page) {
-    return `${String(bvid || "")}:P${Math.max(1, Number(page) || 1)}`;
+    return zhfPureCall("zhihu", "routeVideoKey", bvid, page);
   }
 
   function currentPageNumber() {
@@ -19583,16 +19538,20 @@ body{padding:48px 20px 80px}
   }
 
   function currentInputPreviewText(kind) {
-    const input = state.aiSessionInput;
+    const id = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
+    const key = id ? routeVideoKey(id, 1) : "";
+    const snap = key ? zhfSessionGet(key) : null;
+    const input = snap?.aiSessionInput || state.aiSessionInput;
     if (kind === "processed") {
-      const live = String(input?.vars?.processedSubtitle || state.preprocessRun?.text || "");
-      if (live) return live;
-      const sid = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
-      const snap = sid && state.zhfSessions instanceof Map ? state.zhfSessions.get(routeVideoKey(sid, 1)) : null;
-      return String(snap?.preprocessRun?.text || snap?.aiSessionInput?.vars?.processedSubtitle || "");
+      return String(
+        snap?.preprocessRun?.text
+        || snap?.aiSessionInput?.vars?.processedSubtitle
+        || state.preprocessRun?.text
+        || input?.vars?.processedSubtitle
+        || "",
+      );
     }
     if (input?.vars?.rawSubtitle) return String(input.vars.rawSubtitle);
-    const id = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
     const byId = id
       ? ((state.items || []).find((it) => it.bvid === id)
         || (state.transcriptItem?.bvid === id ? state.transcriptItem : null))
@@ -19722,41 +19681,11 @@ body{padding:48px 20px 80px}
   }
 
   function zhfSanitizeReadingHtml(html) {
-    return String(html || "")
-      .replace(/<script\b[\s\S]*?<\/script>/gi, "")
-      .replace(/<style\b[\s\S]*?<\/style>/gi, "")
-      .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, "")
-      .replace(/on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-      .replace(/javascript:/gi, "");
+    return zhfPureCall("core", "sanitizeReadingHtml", html);
   }
 
   function zhfSplitMermaidDocument(text) {
-    const raw = String(text || "").replace(/\r\n/g, "\n");
-    const title = (raw.match(/^#\s+(.+)$/m) || [])[1]?.trim() || "";
-    const sections = [];
-    const fenceRe = /```mermaid\s*\n([\s\S]*?)```/gi;
-    let lastIndex = 0;
-    let match = fenceRe.exec(raw);
-    let index = 0;
-    while (match) {
-      const before = raw.slice(lastIndex, match.index);
-      const headingMatch = before.match(/##\s+(.+)\s*$/m);
-      const heading = headingMatch?.[1]?.trim() || `图 ${index + 1}`;
-      const prose = before.replace(/##\s+.+\s*$/m, "").replace(/^#\s+.+$/m, "").trim();
-      sections.push({ heading, mermaid: String(match[1] || "").trim(), prose });
-      lastIndex = match.index + match[0].length;
-      index += 1;
-      match = fenceRe.exec(raw);
-    }
-    const tail = raw.slice(lastIndex).trim();
-    if (!sections.length) {
-      return { title, sections: [{ heading: title || "后处理", mermaid: "", prose: raw.trim() }] };
-    }
-    if (tail) {
-      const last = sections[sections.length - 1];
-      last.prose = [last.prose, tail].filter(Boolean).join("\n\n");
-    }
-    return { title, sections };
+    return zhfPureCall("core", "splitMermaidDocument", text);
   }
 
   function zhfEnsureShell() {
@@ -20316,12 +20245,8 @@ body{padding:48px 20px 80px}
   function extractHtmlFolioSource(text) {
     const raw = String(text || "");
     const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
-    const kind = zhfPostprocessKind(run, raw);
-    if (kind === "mermaid") return "";
-    const fence = raw.match(/```html\s*\n([\s\S]*?)```/i);
-    if (fence?.[1] && (kind === "folio" || /bsb-folio/i.test(fence[1]))) return String(fence[1]).trim();
-    const article = raw.match(/<article\b[^>]*class=["'][^"']*\bbsb-folio\b[^>]*>[\s\S]*<\/article>/i);
-    return article ? article[0].trim() : "";
+    if (zhfPostprocessKind(run, raw) !== "folio") return "";
+    return zhfPureCall("core", "extractHtmlFolioSource", raw);
   }
 
   function zhfStreamBelongsHere(ownerKey) {
@@ -21056,6 +20981,8 @@ body{padding:48px 20px 80px}
   }
 
   function zhfLiveOwnerKey() {
+    const projectedKey = String(state.zhfProjectedSessionKey || "").trim();
+    if (projectedKey) return projectedKey;
     const fromVars = String(state.aiSessionInput?.vars?.bvid || "").split(",")[0].trim();
     if (fromVars) {
       const id = extractBvid(fromVars) || fromVars;
@@ -21070,19 +20997,11 @@ body{padding:48px 20px 80px}
   }
 
   function zhfSnapHasPaint(snap) {
-    const runs = snap?.aiRunOrder || [];
-    return runs.some((id) => {
-      const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(id) : null;
-      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
-    });
+    return !!snap && zhfPureCall("zhihu", "sessionHasResult", snap.aiRunOrder, snap.aiRuns);
   }
 
   function zhfLiveHasPaint() {
-    const order = Array.isArray(state.aiRunOrder) ? state.aiRunOrder : [];
-    return order.some((id) => {
-      const run = state.aiRuns?.get?.(id);
-      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
-    });
+    return zhfPureCall("zhihu", "sessionHasResult", state.aiRunOrder, state.aiRuns);
   }
 
   function zhfPrunePanes(keepIds) {
@@ -21128,32 +21047,68 @@ body{padding:48px 20px 80px}
       || (state.transcriptItem?.bvid ? routeVideoKey(state.transcriptItem.bvid, state.transcriptItem.page || 1) : "");
     if (!key) return;
     if (!state.zhfDisplayKey) state.zhfDisplayKey = key;
-    const snap = state.zhfSessions.get(key);
+    const snap = zhfSessionGet(key);
     if (!snap) return;
-    const owner = zhfLiveOwnerKey();
-    if (owner && owner !== key) {
-      zhfParkLiveSession();
-      zhfApplySession(snap);
+    const projectedKey = String(state.zhfProjectedSessionKey || "");
+    if (projectedKey && projectedKey !== key) {
+      zhfParkLegacyProjection();
+      zhfProjectSessionToLegacy(snap, key);
       return;
     }
     const liveEmpty = !state.aiRunOrder?.length && !state.preprocessRun?.text && !state.aiSessionInput?.vars?.processedSubtitle;
-    if (liveEmpty) zhfApplySession(snap);
+    if (!projectedKey || liveEmpty) zhfProjectSessionToLegacy(snap, key);
   }
 
   function zhfCatalogInit() {
     if (!Array.isArray(state.zhfCatalog)) state.zhfCatalog = [];
     if (!Array.isArray(state.zhfQueue)) state.zhfQueue = [];
     if (!(state.zhfSessions instanceof Map)) state.zhfSessions = new Map();
+    if (typeof state.zhfProjectedSessionKey !== "string") state.zhfProjectedSessionKey = "";
     if (!state.zhfDisplayKey) {
       const id = extractBvid(location.href) || state.zhfPinnedItemId || "";
       if (id) state.zhfDisplayKey = routeVideoKey(id, 1);
     }
   }
 
+  function zhfSessionStore() {
+    zhfCatalogInit();
+    return state.zhfSessions;
+  }
+
+  function zhfSessionGet(key) {
+    const clean = String(key || "").trim();
+    return clean ? zhfSessionStore().get(clean) || null : null;
+  }
+
+  function zhfSessionHas(key) {
+    const clean = String(key || "").trim();
+    return !!clean && zhfSessionStore().has(clean);
+  }
+
+  function zhfSessionPut(key, snap) {
+    const clean = String(key || "").trim();
+    if (!clean || !snap) return null;
+    snap.key = clean;
+    snap.updatedAt = Date.now();
+    if (snap.aiRuns instanceof Map) {
+      for (const run of snap.aiRuns.values()) {
+        if (run) run.zhfOwnerKey = clean;
+      }
+    }
+    if (snap.aiSessionInput?.vars && !snap.aiSessionInput.vars.bvid) {
+      snap.aiSessionInput.vars.bvid = zhfStripPage(clean);
+    }
+    zhfSessionStore().set(clean, snap);
+    return snap;
+  }
+
+  function zhfSessionDelete(key) {
+    const clean = String(key || "").trim();
+    return !!clean && zhfSessionStore().delete(clean);
+  }
+
   function zhfQueueLimit() {
-    const raw = Number(state.preprocessConcurrency);
-    if (!Number.isFinite(raw)) return 10;
-    return Math.max(1, Math.min(10, Math.floor(raw)));
+    return zhfPureCall("zhihu", "clampQueueConcurrency", state.preprocessConcurrency);
   }
 
   function zhfAcquireSlot() {
@@ -21210,6 +21165,7 @@ body{padding:48px 20px 80px}
 
   function zhfPaintPreprocessProgress(itemKey, pre) {
     if (state.zhfDisplayKey !== itemKey) return;
+    state.zhfProjectedSessionKey = itemKey;
     state.preprocessRun = pre;
     const root = document.getElementById(PANEL_ID);
     if (!root) return;
@@ -21248,27 +21204,20 @@ body{padding:48px 20px 80px}
   function zhfSetJobProgress(itemKey, patch, opts = {}) {
     if (!itemKey) return;
     zhfCatalogInit();
-    const snap = state.zhfSessions.get(itemKey) || {
+    const snap = zhfSessionGet(itemKey) || {
       updatedAt: Date.now(),
       aiRuns: new Map(),
       aiRunOrder: [],
       aiSessionInput: null,
       preprocessRun: null,
     };
-    const prev = snap.preprocessRun || {};
-    snap.preprocessRun = {
-      ...prev,
-      busy: patch.busy != null ? !!patch.busy : !!prev.busy,
-      status: patch.status || prev.status || "running",
-      statusText: patch.statusText || prev.statusText || "",
-      stage: patch.stage || prev.stage || "",
-      completedChunks: patch.completedChunks != null ? patch.completedChunks : prev.completedChunks,
-      totalChunks: patch.totalChunks != null ? patch.totalChunks : prev.totalChunks,
-      raw: patch.raw !== undefined ? patch.raw : prev.raw,
-      text: patch.text !== undefined ? patch.text : prev.text,
-    };
-    snap.updatedAt = Date.now();
-    state.zhfSessions.set(itemKey, snap);
+    snap.preprocessRun = zhfPureCall(
+      "zhihu",
+      "patchPreprocessProgress",
+      snap.preprocessRun,
+      patch,
+    );
+    zhfSessionPut(itemKey, snap);
     const entry = (state.zhfCatalog || []).find((e) => e.id === zhfStripPage(itemKey) || e.key === itemKey);
     if (entry && entry.status === "running") {
       entry.stageText = snap.preprocessRun.statusText;
@@ -21282,12 +21231,11 @@ body{padding:48px 20px 80px}
   function zhfCommitJobSnap(itemKey, snap) {
     if (!itemKey || !snap) return;
     zhfCatalogInit();
-    snap.updatedAt = Date.now();
-    state.zhfSessions.set(itemKey, snap);
+    zhfSessionPut(itemKey, snap);
     zhfEvictMemorySessions(itemKey);
     void zhfPersistSession(itemKey, snap);
     if (state.zhfDisplayKey !== itemKey) return;
-    zhfApplySession(snap);
+    zhfProjectSessionToLegacy(snap, itemKey);
     zhfRevealDisplayedResults();
   }
 
@@ -21591,11 +21539,14 @@ body{padding:48px 20px 80px}
   }
 
   function zhfSessionCacheKey(itemKey) {
-    return `zhf-session:${itemKey}`;
+    return zhfPureCall("zhihu", "sessionCacheKey", itemKey);
   }
 
-  function zhfReadLiveSnap() {
+  function zhfCaptureLegacyProjection(ownerKey) {
+    const key = String(ownerKey || state.zhfProjectedSessionKey || "").trim();
+    if (!key) throw new Error("[zhihuan] cannot capture legacy projection without key");
     return {
+      key,
       updatedAt: Date.now(),
       aiRuns: state.aiRuns,
       aiRunOrder: Array.isArray(state.aiRunOrder) ? state.aiRunOrder.slice() : [],
@@ -21628,25 +21579,15 @@ body{padding:48px 20px 80px}
         statusText: run.statusText || "",
       });
     }
-    const budget = 180000;
-    let total = runs.reduce((n, run) => n + run.raw.length, 0);
-    if (total > budget) {
-      const scale = budget / total;
-      runs.forEach((run) => {
-        const keep = Math.max(2000, Math.floor(run.raw.length * scale));
-        if (run.raw.length > keep) run.raw = `${run.raw.slice(0, keep)}\n\n…(缓存截断)`;
-      });
-    }
-    return {
+    return zhfPureCall("zhihu", "compactSession", {
       key,
-      updatedAt: Date.now(),
       preprocessText: String(snap.preprocessRun?.raw || snap.aiSessionInput?.vars?.processedSubtitle || ""),
       preprocessEnabled: !!(snap.preprocessRun || snap.aiSessionInput?.preprocessEnabled),
       inputView: snap.aiInputView || "raw",
       activeRunId: snap.aiActiveRunId || "",
       activeTaskId: snap.aiActiveTaskId || "",
       runs,
-    };
+    });
   }
 
   function zhfHydrateSnap(compact) {
@@ -21673,6 +21614,7 @@ body{padding:48px 20px 80px}
     }
     const processed = String(compact?.preprocessText || "");
     return {
+      key: String(compact?.key || ""),
       updatedAt: compact?.updatedAt || Date.now(),
       aiRuns,
       aiRunOrder,
@@ -21701,14 +21643,18 @@ body{padding:48px 20px 80px}
   }
 
   function zhfEvictMemorySessions(keepKey) {
-    const keep = new Set([keepKey, ...zhfLiveSessionKeys()]);
-    const entries = [...state.zhfSessions.entries()];
-    if (entries.length <= 24) return;
-    entries
-      .filter(([key]) => !keep.has(key))
-      .sort((a, b) => (a[1]?.updatedAt || 0) - (b[1]?.updatedAt || 0))
-      .slice(0, entries.length - 24)
-      .forEach(([key]) => state.zhfSessions.delete(key));
+    const entries = [...zhfSessionStore().entries()].map(([key, snap]) => ({
+      key,
+      updatedAt: Number(snap?.updatedAt) || 0,
+    }));
+    const evict = zhfPureCall(
+      "zhihu",
+      "pickSessionsToEvict",
+      entries,
+      zhfPureValue("zhihu", "SESSION_MEMORY_CAP"),
+      [keepKey, ...zhfLiveSessionKeys()].filter(Boolean),
+    );
+    evict.forEach((key) => zhfSessionDelete(key));
   }
 
   async function zhfListSessionCache() {
@@ -21722,7 +21668,7 @@ body{padding:48px 20px 80px}
         req.onsuccess = () => {
           const cursor = req.result;
           if (!cursor) return resolve(out);
-          if (String(cursor.key).startsWith("zhf-session:")) out.push(cursor.value);
+          if (String(cursor.key).startsWith(zhfPureValue("zhihu", "SESSION_CACHE_PREFIX"))) out.push(cursor.value);
           cursor.continue();
         };
         req.onerror = () => reject(req.error);
@@ -21734,14 +21680,19 @@ body{padding:48px 20px 80px}
 
   async function zhfEvictPersistSessions() {
     const recs = await zhfListSessionCache();
+    const entries = recs.map((rec) => ({
+      key: rec.key,
+      updatedAt: Number(rec.value?.updatedAt || rec.updatedAt) || 0,
+    }));
     const keep = zhfLiveSessionKeys().map((key) => zhfSessionCacheKey(key));
-    const overflow = recs.length - 24;
-    if (overflow <= 0) return;
-    recs
-      .filter((rec) => !keep.includes(rec.key))
-      .sort((a, b) => (a.value?.updatedAt || a.updatedAt || 0) - (b.value?.updatedAt || b.updatedAt || 0))
-      .slice(0, overflow)
-      .forEach((rec) => persistentCacheDelete(rec.key).catch(() => {}));
+    const evict = zhfPureCall(
+      "zhihu",
+      "pickSessionsToEvict",
+      entries,
+      zhfPureValue("zhihu", "SESSION_PERSIST_CAP"),
+      keep,
+    );
+    evict.forEach((key) => persistentCacheDelete(key).catch(() => {}));
   }
 
   async function zhfFlushPersistSession(key, snap) {
@@ -21759,44 +21710,56 @@ body{padding:48px 20px 80px}
     if (prev) clearTimeout(prev);
     state.zhfPersistTimers.set(key, window.setTimeout(() => {
       state.zhfPersistTimers.delete(key);
-      const live = state.zhfSessions.get(key) || snap;
+      const live = zhfSessionGet(key) || snap;
       void zhfFlushPersistSession(key, live);
     }, 700));
   }
 
   async function zhfLoadSession(key) {
     zhfCatalogInit();
-    if (state.zhfSessions.has(key)) return state.zhfSessions.get(key);
+    if (zhfSessionHas(key)) return zhfSessionGet(key);
     if (typeof persistentCacheRead !== "function") return null;
     const record = await persistentCacheRead(zhfSessionCacheKey(key));
     const compact = record?.value;
     if (!compact?.runs?.length && !compact?.preprocessText) return null;
     const snap = zhfHydrateSnap(compact);
-    state.zhfSessions.set(key, snap);
+    zhfSessionPut(key, snap);
     zhfEvictMemorySessions(key);
     return snap;
   }
 
-  function zhfParkLiveSession() {
-    const displayKey = state.zhfDisplayKey || zhfSessionRouteKey();
-    if (!displayKey || displayKey === "zhihuan:active") return;
-    zhfCatalogInit();
-    const owner = zhfLiveOwnerKey();
-    const key = owner && owner !== displayKey ? owner : displayKey;
-    const existing = state.zhfSessions.get(key);
-    if (!zhfLiveHasPaint() && zhfSnapHasPaint(existing)) return;
-    const snap = zhfReadLiveSnap();
-    state.zhfSessions.set(key, snap);
+  function zhfCommitLegacyBusinessState() {
+    const key = String(state.zhfProjectedSessionKey || zhfLiveOwnerKey() || state.zhfDisplayKey || zhfSessionRouteKey()).trim();
+    if (!key || key === "zhihuan:active") return null;
+    const snap = zhfCaptureLegacyProjection(key);
+    zhfSessionPut(key, snap);
     zhfEvictMemorySessions(key);
     void zhfPersistSession(key, snap);
+    return snap;
   }
 
-  function zhfApplySession(snap, ownerKey) {
+  function zhfParkLegacyProjection() {
+    const key = String(state.zhfProjectedSessionKey || zhfLiveOwnerKey() || state.zhfDisplayKey || zhfSessionRouteKey()).trim();
+    if (!key || key === "zhihuan:active") return null;
+    zhfCatalogInit();
+    const existing = zhfSessionGet(key);
+    if (!zhfLiveHasPaint() && zhfSnapHasPaint(existing)) return existing;
+    return zhfCommitLegacyBusinessState();
+  }
+
+  function zhfProjectSessionToLegacy(snap, ownerKey) {
     const empty = !snap;
+    const stamp = empty ? "" : String(ownerKey || snap?.key || "").trim();
+    if (!empty && !stamp) throw new Error("[zhihuan] cannot project a session without key");
     state.aiRuns = !empty && snap.aiRuns instanceof Map ? snap.aiRuns : new Map();
     state.aiRunOrder = !empty && Array.isArray(snap.aiRunOrder) ? snap.aiRunOrder.slice() : [];
-    state.aiSessionInput = empty ? null : snap.aiSessionInput || null;
-    state.preprocessRun = empty ? null : snap.preprocessRun || null;
+    state.aiSessionInput = empty || !snap.aiSessionInput
+      ? null
+      : {
+          ...snap.aiSessionInput,
+          vars: snap.aiSessionInput.vars ? { ...snap.aiSessionInput.vars } : {},
+        };
+    state.preprocessRun = empty || !snap.preprocessRun ? null : { ...snap.preprocessRun };
     state.aiActiveRunId = empty ? "" : snap.aiActiveRunId || "";
     state.aiActiveTaskId = empty ? "" : snap.aiActiveTaskId || "";
     state.aiRaw = empty ? "" : snap.aiRaw || "";
@@ -21804,15 +21767,7 @@ body{padding:48px 20px 80px}
     state.aiPendingText = empty ? "" : snap.aiPendingText || "";
     state.aiInputView = empty ? "raw" : snap.aiInputView || "raw";
     state.aiViewingPreprocess = empty ? false : !!snap.aiViewingPreprocess;
-    const stamp = ownerKey || state.zhfDisplayKey || "";
-    if (!empty && stamp && state.aiRuns instanceof Map) {
-      for (const run of state.aiRuns.values()) {
-        if (run && !run.zhfOwnerKey) run.zhfOwnerKey = stamp;
-      }
-      if (state.aiSessionInput?.vars && !state.aiSessionInput.vars.bvid) {
-        state.aiSessionInput.vars.bvid = zhfStripPage(stamp);
-      }
-    }
+    state.zhfProjectedSessionKey = stamp;
   }
 
   function zhfPanelIsOpen() {
@@ -21835,10 +21790,7 @@ body{padding:48px 20px 80px}
   }
 
   function zhfIsCurrentEntry(id) {
-    const display = String(state.zhfDisplayKey || "");
-    const item = String(id || "");
-    if (!display || !item) return false;
-    return display === routeVideoKey(item, 1) || display === item || zhfStripPage(display) === item;
+    return zhfPureCall("zhihu", "isCurrentCatalogEntry", id, state.zhfDisplayKey || "");
   }
 
   function zhfApplyDisplay(key) {
@@ -21848,13 +21800,13 @@ body{padding:48px 20px 80px}
     zhfPinItemId(id);
     const item = (state.items || []).find((it) => routeVideoKey(it.bvid, it.page || 1) === key) || null;
     if (item) rememberTranscriptItem(item, { pin: true });
-    const snap = state.zhfSessions.get(key) || null;
-    if (snap) zhfApplySession(snap);
+    const snap = zhfSessionGet(key);
+    if (snap) zhfProjectSessionToLegacy(snap, key);
     else {
-      zhfApplySession(null);
+      zhfProjectSessionToLegacy(null);
       void zhfLoadSession(key).then((loaded) => {
         if (loaded && state.zhfDisplayKey === key) {
-          zhfApplySession(loaded);
+          zhfProjectSessionToLegacy(loaded, key);
           zhfPrunePanes(state.aiRunOrder);
           zhfRevealDisplayedResults({ fromSwitch: true });
           zhfRenderRail();
@@ -21878,7 +21830,7 @@ body{padding:48px 20px 80px}
   function zhfRequestDisplay(id, opts = {}) {
     const key = routeVideoKey(id, 1);
     const wasOpen = zhfPanelIsOpen();
-    zhfParkLiveSession();
+    zhfParkLegacyProjection();
     state.zhfDisplayKey = key;
     zhfApplyDisplay(key);
     if (!wasOpen && !opts.fromUrl) zhfOpenLikeCtrlB();
@@ -21897,31 +21849,27 @@ body{padding:48px 20px 80px}
     zhfCatalogInit();
     const id = extractBvid(meta?.id) || String(meta?.id || "").trim();
     if (!id) return null;
-    const prev = state.zhfCatalog.find((e) => e.id === id);
-    const next = {
+    const existed = state.zhfCatalog.some((entry) => entry.id === id || entry.key === routeVideoKey(id, 1));
+    state.zhfCatalog = zhfPureCall("zhihu", "upsertCatalogEntry", state.zhfCatalog, {
       id,
       key: routeVideoKey(id, 1),
-      title: meta.title || prev?.title || id,
-      author: meta.author || prev?.author || "",
-      url: meta.url || prev?.url || "",
-      kind: meta.kind || prev?.kind || "answer",
-      status: prev?.status || "seen",
-      seenAt: prev?.seenAt || Date.now(),
-    };
-    if (!prev) state.zhfCatalog.push(next);
-    else Object.assign(prev, { title: next.title, author: next.author, url: next.url, kind: next.kind });
-    if (state.zhfCatalog.length > 80) state.zhfCatalog = state.zhfCatalog.slice(-80);
+      title: meta.title || "",
+      author: meta.author || "",
+      url: meta.url || "",
+      kind: meta.kind || "answer",
+    });
+    const entry = state.zhfCatalog.find((row) => row.id === id);
+    if (!entry) return null;
     if (zhfSessionsHasResult(id)) {
-      next.status = "done";
-      if (prev) prev.status = "done";
+      entry.status = "done";
     } else {
       const skey = routeVideoKey(id, 1);
       if (!(state.zhfSessionProbed instanceof Set)) state.zhfSessionProbed = new Set();
-      if (!state.zhfSessionProbed.has(skey) && !state.zhfSessions.has(skey)) {
+      if (!state.zhfSessionProbed.has(skey) && !zhfSessionHas(skey)) {
         state.zhfSessionProbed.add(skey);
         void zhfLoadSession(skey).then((loaded) => {
           if (!loaded || !zhfSessionsHasResult(id)) return;
-          const hit = state.zhfCatalog.find((e) => e.id === id);
+          const hit = state.zhfCatalog.find((row) => row.id === id);
           if (hit && hit.status !== "running") hit.status = "done";
           state.zhfQueue = (state.zhfQueue || []).filter((qid) => qid !== id);
           zhfPatchRailEntry(id);
@@ -21929,20 +21877,19 @@ body{padding:48px 20px 80px}
       }
     }
     const canQueue = opts.enqueue
-      && next.status !== "running"
-      && next.status !== "done"
-      && next.status !== "queued"
+      && entry.status !== "running"
+      && entry.status !== "done"
+      && entry.status !== "queued"
       && typeof enabledAiProfiles === "function"
       && enabledAiProfiles({ requireReady: true }).length;
     if (canQueue) {
-      const entry = prev || next;
       entry.status = "queued";
-      if (!state.zhfQueue.includes(id)) state.zhfQueue.push(id);
+      state.zhfQueue = zhfPureCall("zhihu", "enqueueCatalogId", state.zhfQueue, id);
       zhfKickQueue();
     }
-    if (prev) zhfPatchRailEntry(id);
+    if (existed) zhfPatchRailEntry(id);
     else zhfScheduleRail();
-    return prev || next;
+    return entry;
   }
 
   function zhfDiscoverCard(card) {
@@ -22091,13 +22038,7 @@ body{padding:48px 20px 80px}
   }
 
   function zhfSessionsHasResult(id) {
-    const snap = state.zhfSessions.get(routeVideoKey(id, 1));
-    if (!snap) return false;
-    const runs = snap.aiRunOrder || [];
-    return runs.some((runId) => {
-      const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(runId) : null;
-      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
-    });
+    return zhfSnapHasPaint(zhfSessionGet(routeVideoKey(id, 1)));
   }
 
   function zhfEnqueueSeenPosts() {
@@ -22111,20 +22052,19 @@ body{padding:48px 20px 80px}
         continue;
       }
       entry.status = "queued";
-      if (!state.zhfQueue.includes(entry.id)) state.zhfQueue.push(entry.id);
+      state.zhfQueue = zhfPureCall("zhihu", "enqueueCatalogId", state.zhfQueue, entry.id);
     }
     zhfKickQueue();
   }
 
   function zhfKickQueue() {
     zhfCatalogInit();
-    const limit = zhfQueueLimit();
     const inflight = Number(state.zhfInflight) || 0;
-    const slots = Math.max(0, limit - inflight);
-    if (!slots || !state.zhfQueue.length) return;
-    const take = state.zhfQueue.splice(0, slots);
-    state.zhfInflight = inflight + take.length;
-    take.forEach((id) => {
+    const batch = zhfPureCall("zhihu", "takeQueueBatch", state.zhfQueue, inflight, zhfQueueLimit());
+    if (!batch.take.length) return;
+    state.zhfQueue = batch.rest;
+    state.zhfInflight = inflight + batch.take.length;
+    batch.take.forEach((id) => {
       void zhfRunQueueJob(id).finally(() => {
         state.zhfInflight = Math.max(0, (Number(state.zhfInflight) || 1) - 1);
         zhfKickQueue();
@@ -22325,11 +22265,6 @@ body{padding:48px 20px 80px}
     zhfScheduleRail();
   }
 
-  function abortAiForAutoNavigation() {
-    // 滚动换帖不得拆掉上一篇的生成结果。结果按篇存在 zhfSessions。
-    zhfParkLiveSession();
-  }
-
   function zhfWrapQuietUi() {
     if (state.zhfQuietWrapped) return;
     state.zhfQuietWrapped = true;
@@ -22439,12 +22374,6 @@ body{padding:48px 20px 80px}
       state.ui.noteFont = 14;
       if (typeof applyPanelGeometry === "function") applyPanelGeometry();
       if (typeof saveUiGeom === "function") saveUiGeom();
-    }
-    if (Number(state.preprocessConcurrency) === 6) {
-      state.preprocessConcurrency = 10;
-      if (typeof saveBoundedNumberSetting === "function") {
-        saveBoundedNumberSetting(PREPROCESS_CONCURRENCY_STORE_KEY, 10, 10, 1, 10);
-      }
     }
     zhfWrapQuietUi();
     zhfGuardPreprocessCanvas();
@@ -22570,7 +22499,7 @@ body{padding:48px 20px 80px}
     setTimeout(() => { zhfEnqueueSeenPosts(); }, 400);
     setTimeout(() => { void zhfResumePeopleCrawl(); }, 900);
   }
-
+  // ---- loop-zhihu adapter:end ----
 
   function boot() {
     initCacheChannel();

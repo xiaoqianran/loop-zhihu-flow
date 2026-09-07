@@ -8,6 +8,7 @@ export default tseslint.config(
       "dist/**",
       "legacy/**",
       "loop-bilibili.js",
+      "loop-zhihu.js",
       "scripts/zhihu-adapter.inc.js",
       "dist/userscript/**",
       "apps/userscript/src/legacy/**",

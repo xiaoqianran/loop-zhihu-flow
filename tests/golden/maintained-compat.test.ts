@@ -2,15 +2,27 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { postprocessRenderKind } from "@subbatch/core";
+import { shouldAbortAiForZhihuNavigation } from "@subbatch/zhihu";
+
 import { extractMaintainedBody } from "../../scripts/userscript-build-utils";
 import {
   extractFunctionSource,
-  legacyFunction,
   legacySource,
   sourceFunction,
 } from "./legacy-harness";
 
 type UnknownFunction = (...args: any[]) => any;
+
+function pureCall(namespace: string, name: string, ...args: unknown[]): unknown {
+  if (namespace === "zhihu" && name === "shouldAbortAiForZhihuNavigation") {
+    return shouldAbortAiForZhihuNavigation(args[0] as Parameters<typeof shouldAbortAiForZhihuNavigation>[0]);
+  }
+  if (namespace === "core" && name === "postprocessRenderKind") {
+    return postprocessRenderKind(args[0] as Parameters<typeof postprocessRenderKind>[0]);
+  }
+  throw new Error(`unexpected pure call ${namespace}.${name}`);
+}
 
 const maintainedSource = extractMaintainedBody(
   readFileSync(
@@ -25,6 +37,15 @@ function functionNames(source: string): Set<string> {
       .map((match) => match[1])
       .filter((name): name is string => Boolean(name)),
   );
+}
+
+function functionRegion(source: string, name: string, nextName: string): string {
+  const startMatch = new RegExp(`\\b(?:async\\s+)?function\\s+${name}\\s*\\(`).exec(source);
+  if (!startMatch) throw new Error(`Function not found: ${name}`);
+  const rest = source.slice(startMatch.index + startMatch[0].length);
+  const nextMatch = new RegExp(`\\n\\s*(?:async\\s+)?function\\s+${nextName}\\s*\\(`).exec(rest);
+  if (!nextMatch) throw new Error(`Next function not found: ${nextName}`);
+  return source.slice(startMatch.index, startMatch.index + startMatch[0].length + nextMatch.index);
 }
 
 describe("Maintained full-feature compatibility source", () => {
@@ -80,6 +101,10 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("function zhfSetJobProgress(");
     expect(maintainedSource).toContain("function zhfAdoptDisplayIfEmpty(");
     expect(maintainedSource).toContain("function zhfHydrateDisplayedSession(");
+    expect(maintainedSource).toContain("function zhfProjectSessionToLegacy(");
+    expect(maintainedSource).toContain("function zhfCaptureLegacyProjection(");
+    expect(maintainedSource).toContain("zhfProjectedSessionKey");
+    expect(maintainedSource).not.toMatch(/state\.zhfSessions\.(?:get|set|has|delete)\(/);
     expect(maintainedSource).toContain("function zhfEnqueueSeenPosts(");
     expect(maintainedSource).toContain("function zhfPackCard(");
     expect(maintainedSource).toContain("{ light:");
@@ -100,7 +125,7 @@ describe("Maintained full-feature compatibility source", () => {
     expect(maintainedSource).toContain("function zhfStageDotsHtml(");
     expect(maintainedSource).toContain("zhf-rail-steps");
     expect(maintainedSource).toContain("function zhfPersistSession(");
-    expect(maintainedSource).toContain("zhf-session:");
+    expect(maintainedSource).toContain('zhfPureCall("zhihu", "sessionCacheKey"');
     expect(maintainedSource).toContain("function zhfMountBilibiliMarkdown(");
     expect(maintainedSource).toContain("function zhfScheduleMermaid(");
     expect(maintainedSource).toContain("mountHtmlFolio(pane");
@@ -109,21 +134,12 @@ describe("Maintained full-feature compatibility source", () => {
   });
 
   it("adapter only aborts AI when the URL names a different item", () => {
-    const extractBvid = (href: string) => {
-      const answer = String(href).match(/\/answer\/(\d+)/);
-      if (answer) return `answer_${answer[1]}`;
-      const article = String(href).match(/\/p\/(\d+)/);
-      return article ? `article_${article[1]}` : "";
-    };
-    const routeVideoKey = (id: string, page: number) =>
-      `${id}:P${Math.max(1, Number(page) || 1)}`;
     const abort = sourceFunction<(
       prevHref: string,
       nextHref: string,
       lastKey: string,
     ) => boolean>(maintainedSource, "zhfShouldAbortForHref", {
-      extractBvid,
-      routeVideoKey,
+      zhfPureCall: pureCall,
     });
     expect(
       abort(
@@ -141,14 +157,166 @@ describe("Maintained full-feature compatibility source", () => {
     ).toBe(true);
   });
 
+  it("treats legacy AI fields as a projection of one keyed Zhihu session", () => {
+    const state: Record<string, any> = {
+      zhfDisplayKey: "answer_2:P1",
+      zhfProjectedSessionKey: "",
+      aiRuns: new Map(),
+      aiRunOrder: [],
+      aiSessionInput: null,
+      preprocessRun: null,
+      aiActiveRunId: "",
+      aiActiveTaskId: "",
+      aiRaw: "",
+      aiRenderedText: "",
+      aiPendingText: "",
+      aiInputView: "raw",
+      aiViewingPreprocess: false,
+    };
+    const project = sourceFunction<(snap: any, ownerKey?: string) => void>(
+      maintainedSource,
+      "zhfProjectSessionToLegacy",
+      {
+        state,
+        zhfStripPage: (key: string) => key.replace(/:P\d+$/i, ""),
+      },
+    );
+    const run = { id: "r1", zhfOwnerKey: "answer_1:P1" };
+    const snap = {
+      key: "answer_1:P1",
+      aiRuns: new Map([["r1", run]]),
+      aiRunOrder: ["r1"],
+      aiSessionInput: { vars: { bvid: "answer_1" } },
+      preprocessRun: { text: "规范化稿" },
+      aiActiveRunId: "r1",
+      aiInputView: "processed",
+    };
+
+    project(snap);
+    expect(state.zhfProjectedSessionKey).toBe("answer_1:P1");
+    expect(state.aiRuns).toBe(snap.aiRuns);
+    expect(state.aiRunOrder).not.toBe(snap.aiRunOrder);
+    expect(state.aiSessionInput).not.toBe(snap.aiSessionInput);
+    expect(state.preprocessRun).not.toBe(snap.preprocessRun);
+    state.aiSessionInput.vars.bvid = "ui-only";
+    expect(snap.aiSessionInput.vars.bvid).toBe("answer_1");
+    expect(run.zhfOwnerKey).toBe("answer_1:P1");
+
+    project(null);
+    expect(state.zhfProjectedSessionKey).toBe("");
+    expect(state.aiRuns.size).toBe(0);
+    expect(state.aiSessionInput).toBeNull();
+  });
+
+  it("normalizes session identity at the authoritative store boundary", () => {
+    const store = new Map<string, any>();
+    const put = sourceFunction<(key: string, snap: any) => any>(
+      maintainedSource,
+      "zhfSessionPut",
+      {
+        zhfSessionStore: () => store,
+        zhfStripPage: (key: string) => key.replace(/:P\d+$/i, ""),
+      },
+    );
+    const run = { id: "r1", zhfOwnerKey: "stale:P1" };
+    const snap: any = {
+      aiRuns: new Map([["r1", run]]),
+      aiSessionInput: { vars: {} },
+    };
+
+    const stored = put("answer_9:P1", snap);
+    expect(stored).toBe(snap);
+    expect(store.get("answer_9:P1")).toBe(snap);
+    expect(snap.key).toBe("answer_9:P1");
+    expect(run.zhfOwnerKey).toBe("answer_9:P1");
+    expect(snap.aiSessionInput.vars.bvid).toBe("answer_9");
+    expect(typeof snap.updatedAt).toBe("number");
+  });
+
+  it("forces intentional AI business changes through one session commit bridge", () => {
+    const events: string[] = [];
+    const snap = { key: "answer_7:P1" };
+    const commit = sourceFunction<() => unknown>(
+      maintainedSource,
+      "zhfCommitLegacyBusinessState",
+      {
+        state: { zhfProjectedSessionKey: "answer_7:P1" },
+        zhfLiveOwnerKey: () => "",
+        zhfSessionRouteKey: () => "",
+        zhfCaptureLegacyProjection: (key: string) => {
+          events.push(`capture:${key}`);
+          return snap;
+        },
+        zhfSessionPut: (key: string, value: unknown) => {
+          events.push(`put:${key}`);
+          expect(value).toBe(snap);
+        },
+        zhfEvictMemorySessions: (key: string) => events.push(`evict:${key}`),
+        zhfPersistSession: (key: string, value: unknown) => {
+          events.push(`persist:${key}`);
+          expect(value).toBe(snap);
+        },
+      },
+    );
+
+    expect(commit()).toBe(snap);
+    expect(events).toEqual([
+      "capture:answer_7:P1",
+      "put:answer_7:P1",
+      "evict:answer_7:P1",
+      "persist:answer_7:P1",
+    ]);
+  });
+
+  it("commits every maintained AI business replacement path back to the session store", () => {
+    const bridge = extractFunctionSource(maintainedSource, "commitAiSessionBusinessState");
+    expect(bridge).toContain("zhfCommitLegacyBusinessState()");
+
+    const expectedCalls = [
+      ["regenerateActiveAiRun", "regenerateAllAiRuns", 1],
+      ["regenerateAllAiRuns", "setAiBusy", 1],
+      ["preprocessItemsForAi", "selectPreprocessResult", 3],
+      ["doAiAnalyze", "validateCtxForScan", 3],
+      ["summarizeAiRuns", "regenerateActiveAiRun", 1],
+      ["abortAiForAutoNavigation", "scheduleAutoCapture", 1],
+    ] as const;
+    for (const [name, nextName, minimum] of expectedCalls) {
+      const source = functionRegion(maintainedSource, name, nextName);
+      const count = source.match(/commitAiSessionBusinessState\(\)/g)?.length || 0;
+      expect(count, `${name} must commit business session state`).toBeGreaterThanOrEqual(minimum);
+    }
+
+    const navigation = functionRegion(maintainedSource, "abortAiForAutoNavigation", "scheduleAutoCapture");
+    expect(navigation).not.toMatch(/state\.(?:aiRuns|aiRunOrder|aiSessionInput|preprocessRun)\s*=/);
+    expect(maintainedSource.match(/function abortAiForAutoNavigation\s*\(/g)).toHaveLength(1);
+  });
+
+  it("keeps whole-session object replacement inside explicit pipeline or projection boundaries", () => {
+    const replacementRe = /state\.(?:aiRuns|aiRunOrder|aiSessionInput|preprocessRun)\s*=/g;
+    const allReplacements = maintainedSource.match(replacementRe) || [];
+    const allowedRegions = [
+      functionRegion(maintainedSource, "regenerateAllAiRuns", "setAiBusy"),
+      functionRegion(maintainedSource, "preprocessItemsForAi", "selectPreprocessResult"),
+      functionRegion(maintainedSource, "doAiAnalyze", "validateCtxForScan"),
+      functionRegion(maintainedSource, "zhfPaintPreprocessProgress", "zhfSetJobProgress"),
+      functionRegion(maintainedSource, "zhfProjectSessionToLegacy", "zhfPanelIsOpen"),
+    ];
+    const allowedCount = allowedRegions.reduce(
+      (sum, source) => sum + (source.match(replacementRe)?.length || 0),
+      0,
+    );
+
+    expect(allReplacements).toHaveLength(13);
+    expect(allowedCount).toBe(allReplacements.length);
+  });
+
   it("adapter keeps mermaid and HTML folio render kinds from crossing", () => {
     const kind = sourceFunction<
       (run: { promptId?: string; promptName?: string }, text: string) => string
     >(maintainedSource, "zhfPostprocessKind", {
       state: { aiViewingPreprocess: false },
       currentAiWorkbenchStage: () => "postprocess",
-      DEFAULT_HTML_FOLIO_PROMPT_ID: "builtin-html-reading-folio",
-      DEFAULT_PROMPT_ID: "builtin-mermaid-learning-map",
+      zhfPureCall: pureCall,
     });
     const mixed =
       '```mermaid\nflowchart TD\nA["x"]\n```\n<article>plain</article>';
@@ -191,13 +359,15 @@ describe("Maintained full-feature compatibility source", () => {
     expect(navigateSource).toContain("transcriptSearch.value = \"\"");
   });
 
-  it("resets preprocess view to raw when SPA navigation aborts AI state", () => {
-    const abortSource = extractFunctionSource(
+  it("parks the current session without clearing background AI on SPA navigation", () => {
+    const abortSource = functionRegion(
       maintainedSource,
       "abortAiForAutoNavigation",
+      "scheduleAutoCapture",
     );
-    expect(abortSource).toContain('state.aiInputView = "raw"');
-    expect(abortSource).toContain("state.preprocessRun = null");
+    expect(abortSource).toContain("commitAiSessionBusinessState()");
+    expect(abortSource).not.toContain("state.preprocessRun = null");
+    expect(abortSource).not.toContain("state.aiRuns = new Map()");
   });
 
   it("falls back preprocess canvas to raw when processed text is empty", () => {

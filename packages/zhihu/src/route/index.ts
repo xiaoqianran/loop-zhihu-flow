@@ -1,5 +1,6 @@
 export type ZhihuContextType =
   | "video"
+  | "selection"
   | "collection"
   | "favorite"
   | "user"
@@ -211,7 +212,7 @@ export function detectContext(
 
   if (/\/question\/\d+/.test(path)) {
     const ctx: ZhihuContext = {
-      type: "collection",
+      type: "selection",
       source: "auto",
       page: 1,
       note: "question",

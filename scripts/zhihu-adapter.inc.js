@@ -7,13 +7,33 @@
   const ZHF_BTN = "zhf-item-btn";
   const ZHF_CRAWL_KEY = "zhihuan.crawl";
 
+  function zhfMonorepoApi(namespace) {
+    try {
+      const root = typeof SubBatch !== "undefined" ? SubBatch?.SubBatchMonorepo : null;
+      return root?.[namespace] || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function zhfPureCall(namespace, name, ...args) {
+    const fn = zhfMonorepoApi(namespace)?.[name];
+    if (typeof fn !== "function") {
+      throw new Error(`[zhihuan] monorepo ${namespace}.${name} unavailable`);
+    }
+    return fn(...args);
+  }
+
+  function zhfPureValue(namespace, name) {
+    const value = zhfMonorepoApi(namespace)?.[name];
+    if (value === undefined) {
+      throw new Error(`[zhihuan] monorepo ${namespace}.${name} unavailable`);
+    }
+    return value;
+  }
+
   function zhfStorageKeys(key) {
-    const k = String(key || "");
-    if (!k) return [];
-    const keys = [k];
-    if (k.startsWith("zhihuan-")) keys.push(`bili-subbatch-${k.slice(8)}`);
-    if (k.startsWith("bili-subbatch-")) keys.push(`zhihuan-${k.slice(14)}`);
-    return [...new Set(keys)];
+    return zhfPureCall("zhihu", "storageKeysFor", key);
   }
 
   function storageGet(key, fallback) {
@@ -45,7 +65,7 @@
   }
 
   function zhfStripPage(key) {
-    return String(key || "").replace(/:P\d+$/i, "");
+    return zhfPureCall("zhihu", "itemIdFromRouteKey", key);
   }
 
   function zhfPinItemId(id) {
@@ -64,6 +84,8 @@
   }
 
   function zhfSessionBoundId() {
+    const projectedKey = String(state.zhfProjectedSessionKey || "").trim();
+    if (projectedKey) return zhfStripPage(projectedKey);
     if (zhfGenerationLive()) {
       const fromInput = String(state.aiSessionInput?.vars?.bvid || "").split(",")[0].trim();
       if (fromInput) return extractBvid(fromInput) || fromInput;
@@ -85,30 +107,21 @@
   }
 
   function zhfShouldAbortForHref(prevHref, nextHref, lastKey) {
-    const nextId = extractBvid(nextHref);
-    if (!nextId) return false;
-    const prevId = extractBvid(prevHref);
-    const prevKey = prevId ? routeVideoKey(prevId, 1) : String(lastKey || "");
-    return routeVideoKey(nextId, 1) !== prevKey;
+    return zhfPureCall("zhihu", "shouldAbortAiForZhihuNavigation", {
+      prevHref,
+      nextHref,
+      lastItemKey: lastKey,
+    });
   }
 
   function zhfPostprocessKind(run, text) {
-    if (state.aiViewingPreprocess) return "markdown";
-    if (typeof currentAiWorkbenchStage === "function" && currentAiWorkbenchStage() !== "postprocess") {
-      return "markdown";
-    }
-    const id = String(run?.promptId || "");
-    const name = String(run?.promptName || "");
-    if (id === DEFAULT_HTML_FOLIO_PROMPT_ID || /html-reading-folio/i.test(id)) return "folio";
-    if (id === DEFAULT_PROMPT_ID || /mermaid-learning-map/i.test(id)) return "mermaid";
-    if (/html|阅读页|folio/i.test(name) && !/mermaid/i.test(name)) return "folio";
-    if (/mermaid|图谱/i.test(name)) return "mermaid";
-    const raw = String(text || "");
-    if (/```mermaid\s*\n/i.test(raw) && !/```html\s*\n/i.test(raw)) return "markdown";
-    if (/<article\b[^>]*class=(["'])[^"']*\bbsb-folio\b/i.test(raw) || /```html\s*\n[\s\S]*bsb-folio/i.test(raw)) {
-      return "folio";
-    }
-    return "markdown";
+    return zhfPureCall("core", "postprocessRenderKind", {
+      promptId: run?.promptId,
+      promptName: run?.promptName,
+      text,
+      stage: typeof currentAiWorkbenchStage === "function" ? currentAiWorkbenchStage() : "",
+      viewingPreprocess: !!state.aiViewingPreprocess,
+    });
   }
 
   function zhfPaintToken() {
@@ -133,18 +146,7 @@
   }
 
   function extractBvid(text) {
-    if (!text) return "";
-    const value = String(text).trim();
-    if (!value) return "";
-    const ready = value.match(/^(answer|article|pin)_(\d+)$/i);
-    if (ready) return `${ready[1].toLowerCase()}_${ready[2]}`;
-    const ans = value.match(/\/answer\/(\d+)/i);
-    if (ans) return `answer_${ans[1]}`;
-    const pin = value.match(/\/pin\/(\d+)/i);
-    if (pin) return `pin_${pin[1]}`;
-    const art = value.match(/zhuanlan\.zhihu\.com\/p\/(\d+)/i) || value.match(/\/p\/(\d+)/);
-    if (art && /zhuanlan|article|\/p\/\d+/i.test(value)) return `article_${art[1]}`;
-    return "";
+    return zhfPureCall("zhihu", "extractBvid", text);
   }
 
   function zhfUrlFromId(id) {
@@ -353,77 +355,16 @@
   }
 
   function extractPageHints(u) {
-    const hints = {
-      bvid: "",
-      mid: "",
-      season_id: "",
-      media_id: "",
-      keyword: "",
-      fromVideoPath: false,
-    };
-    try {
-      if (!u) u = new URL(location.href);
-    } catch {
-      return hints;
-    }
-    hints.bvid = extractBvid(u.href) || "";
-    hints.keyword = (u.searchParams.get("q") || u.searchParams.get("query") || u.searchParams.get("keyword") || "").trim();
-    const people = u.pathname.match(/\/people\/([^/]+)/);
-    if (people) hints.mid = decodeURIComponent(people[1]);
-    const col = u.pathname.match(/\/collection\/(\d+)/);
-    if (col) hints.media_id = col[1];
-    const qid = u.pathname.match(/\/question\/(\d+)/);
-    if (qid) hints.season_id = qid[1];
-    if (/\/answer\/|zhuanlan\.zhihu\.com\/p\/|\/pin\//i.test(u.href)) hints.fromVideoPath = true;
-    return hints;
+    const href = u?.href || location.href;
+    return zhfPureCall("zhihu", "extractUrlHints", href);
   }
 
   function pickHintIds(hints) {
-    const o = {};
-    if (hints.mid) o.mid = hints.mid;
-    if (hints.season_id) o.season_id = hints.season_id;
-    if (hints.media_id) o.media_id = hints.media_id;
-    if (hints.bvid) o.bvid = hints.bvid;
-    if (hints.keyword) o.keyword = hints.keyword;
-    return o;
+    return zhfPureCall("zhihu", "pickHintIds", hints);
   }
 
   function detectContext(href) {
-    let u;
-    try { u = new URL(href || location.href); } catch { return { type: "unknown", source: "auto" }; }
-    const host = u.hostname.toLowerCase();
-    const path = u.pathname;
-    const hints = extractPageHints(u);
-
-    if (host === "zhuanlan.zhihu.com" && /\/p\/\d+/.test(path)) {
-      return { type: "video", source: "auto", bvid: extractBvid(u.href), page: 1, note: "zhuanlan" };
-    }
-    if (/\/question\/\d+\/answer\/\d+/.test(path)) {
-      return { type: "video", source: "auto", bvid: extractBvid(u.href), page: 1, season_id: zhfQuestionId() || hints.season_id, note: "answer" };
-    }
-    if (/\/question\/\d+/.test(path)) {
-      return { type: "selection", source: "auto", season_id: (path.match(/\/question\/(\d+)/) || [])[1], bvid: extractBvid(u.href), page: 1, note: "question" };
-    }
-    if (/\/pin\/\d+/.test(path)) {
-      return { type: "video", source: "auto", bvid: extractBvid(u.href), page: 1, note: "pin" };
-    }
-    const people = path.match(/^\/people\/([^/]+)/);
-    if (people) {
-      const mid = decodeURIComponent(people[1]);
-      return { type: "user", source: "auto", mid, note: "people" };
-    }
-    if (/\/collection\/(\d+)/.test(path)) {
-      return { type: "favorite", source: "auto", media_id: path.match(/\/collection\/(\d+)/)[1] };
-    }
-    if (/\/search/.test(path)) {
-      const keyword = hints.keyword;
-      if (keyword) return { type: "search", source: "auto", keyword, page: 1 };
-      return { type: "unknown", source: "auto" };
-    }
-    if (hints.bvid) {
-      return { type: "video", source: "auto", bvid: hints.bvid, page: 1, note: "dom_id" };
-    }
-    return { type: "unknown", source: "auto", ...pickHintIds(hints) };
+    return zhfPureCall("zhihu", "detectContext", href || location.href);
   }
 
   function formatCtxBits(ctx) {
@@ -440,7 +381,7 @@
   }
 
   function routeVideoKey(bvid, page) {
-    return `${String(bvid || "")}:P${Math.max(1, Number(page) || 1)}`;
+    return zhfPureCall("zhihu", "routeVideoKey", bvid, page);
   }
 
   function currentPageNumber() {
@@ -479,16 +420,20 @@
   }
 
   function currentInputPreviewText(kind) {
-    const input = state.aiSessionInput;
+    const id = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
+    const key = id ? routeVideoKey(id, 1) : "";
+    const snap = key ? zhfSessionGet(key) : null;
+    const input = snap?.aiSessionInput || state.aiSessionInput;
     if (kind === "processed") {
-      const live = String(input?.vars?.processedSubtitle || state.preprocessRun?.text || "");
-      if (live) return live;
-      const sid = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
-      const snap = sid && state.zhfSessions instanceof Map ? state.zhfSessions.get(routeVideoKey(sid, 1)) : null;
-      return String(snap?.preprocessRun?.text || snap?.aiSessionInput?.vars?.processedSubtitle || "");
+      return String(
+        snap?.preprocessRun?.text
+        || snap?.aiSessionInput?.vars?.processedSubtitle
+        || state.preprocessRun?.text
+        || input?.vars?.processedSubtitle
+        || "",
+      );
     }
     if (input?.vars?.rawSubtitle) return String(input.vars.rawSubtitle);
-    const id = zhfStripPage(state.zhfDisplayKey) || zhfResolveItemId();
     const byId = id
       ? ((state.items || []).find((it) => it.bvid === id)
         || (state.transcriptItem?.bvid === id ? state.transcriptItem : null))
@@ -618,41 +563,11 @@
   }
 
   function zhfSanitizeReadingHtml(html) {
-    return String(html || "")
-      .replace(/<script\b[\s\S]*?<\/script>/gi, "")
-      .replace(/<style\b[\s\S]*?<\/style>/gi, "")
-      .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, "")
-      .replace(/on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-      .replace(/javascript:/gi, "");
+    return zhfPureCall("core", "sanitizeReadingHtml", html);
   }
 
   function zhfSplitMermaidDocument(text) {
-    const raw = String(text || "").replace(/\r\n/g, "\n");
-    const title = (raw.match(/^#\s+(.+)$/m) || [])[1]?.trim() || "";
-    const sections = [];
-    const fenceRe = /```mermaid\s*\n([\s\S]*?)```/gi;
-    let lastIndex = 0;
-    let match = fenceRe.exec(raw);
-    let index = 0;
-    while (match) {
-      const before = raw.slice(lastIndex, match.index);
-      const headingMatch = before.match(/##\s+(.+)\s*$/m);
-      const heading = headingMatch?.[1]?.trim() || `图 ${index + 1}`;
-      const prose = before.replace(/##\s+.+\s*$/m, "").replace(/^#\s+.+$/m, "").trim();
-      sections.push({ heading, mermaid: String(match[1] || "").trim(), prose });
-      lastIndex = match.index + match[0].length;
-      index += 1;
-      match = fenceRe.exec(raw);
-    }
-    const tail = raw.slice(lastIndex).trim();
-    if (!sections.length) {
-      return { title, sections: [{ heading: title || "后处理", mermaid: "", prose: raw.trim() }] };
-    }
-    if (tail) {
-      const last = sections[sections.length - 1];
-      last.prose = [last.prose, tail].filter(Boolean).join("\n\n");
-    }
-    return { title, sections };
+    return zhfPureCall("core", "splitMermaidDocument", text);
   }
 
   function zhfEnsureShell() {
@@ -1212,12 +1127,8 @@
   function extractHtmlFolioSource(text) {
     const raw = String(text || "");
     const run = typeof getActiveAiRun === "function" ? getActiveAiRun() : null;
-    const kind = zhfPostprocessKind(run, raw);
-    if (kind === "mermaid") return "";
-    const fence = raw.match(/```html\s*\n([\s\S]*?)```/i);
-    if (fence?.[1] && (kind === "folio" || /bsb-folio/i.test(fence[1]))) return String(fence[1]).trim();
-    const article = raw.match(/<article\b[^>]*class=["'][^"']*\bbsb-folio\b[^>]*>[\s\S]*<\/article>/i);
-    return article ? article[0].trim() : "";
+    if (zhfPostprocessKind(run, raw) !== "folio") return "";
+    return zhfPureCall("core", "extractHtmlFolioSource", raw);
   }
 
   function zhfStreamBelongsHere(ownerKey) {
@@ -1952,6 +1863,8 @@
   }
 
   function zhfLiveOwnerKey() {
+    const projectedKey = String(state.zhfProjectedSessionKey || "").trim();
+    if (projectedKey) return projectedKey;
     const fromVars = String(state.aiSessionInput?.vars?.bvid || "").split(",")[0].trim();
     if (fromVars) {
       const id = extractBvid(fromVars) || fromVars;
@@ -1966,19 +1879,11 @@
   }
 
   function zhfSnapHasPaint(snap) {
-    const runs = snap?.aiRunOrder || [];
-    return runs.some((id) => {
-      const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(id) : null;
-      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
-    });
+    return !!snap && zhfPureCall("zhihu", "sessionHasResult", snap.aiRunOrder, snap.aiRuns);
   }
 
   function zhfLiveHasPaint() {
-    const order = Array.isArray(state.aiRunOrder) ? state.aiRunOrder : [];
-    return order.some((id) => {
-      const run = state.aiRuns?.get?.(id);
-      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
-    });
+    return zhfPureCall("zhihu", "sessionHasResult", state.aiRunOrder, state.aiRuns);
   }
 
   function zhfPrunePanes(keepIds) {
@@ -2024,32 +1929,68 @@
       || (state.transcriptItem?.bvid ? routeVideoKey(state.transcriptItem.bvid, state.transcriptItem.page || 1) : "");
     if (!key) return;
     if (!state.zhfDisplayKey) state.zhfDisplayKey = key;
-    const snap = state.zhfSessions.get(key);
+    const snap = zhfSessionGet(key);
     if (!snap) return;
-    const owner = zhfLiveOwnerKey();
-    if (owner && owner !== key) {
-      zhfParkLiveSession();
-      zhfApplySession(snap);
+    const projectedKey = String(state.zhfProjectedSessionKey || "");
+    if (projectedKey && projectedKey !== key) {
+      zhfParkLegacyProjection();
+      zhfProjectSessionToLegacy(snap, key);
       return;
     }
     const liveEmpty = !state.aiRunOrder?.length && !state.preprocessRun?.text && !state.aiSessionInput?.vars?.processedSubtitle;
-    if (liveEmpty) zhfApplySession(snap);
+    if (!projectedKey || liveEmpty) zhfProjectSessionToLegacy(snap, key);
   }
 
   function zhfCatalogInit() {
     if (!Array.isArray(state.zhfCatalog)) state.zhfCatalog = [];
     if (!Array.isArray(state.zhfQueue)) state.zhfQueue = [];
     if (!(state.zhfSessions instanceof Map)) state.zhfSessions = new Map();
+    if (typeof state.zhfProjectedSessionKey !== "string") state.zhfProjectedSessionKey = "";
     if (!state.zhfDisplayKey) {
       const id = extractBvid(location.href) || state.zhfPinnedItemId || "";
       if (id) state.zhfDisplayKey = routeVideoKey(id, 1);
     }
   }
 
+  function zhfSessionStore() {
+    zhfCatalogInit();
+    return state.zhfSessions;
+  }
+
+  function zhfSessionGet(key) {
+    const clean = String(key || "").trim();
+    return clean ? zhfSessionStore().get(clean) || null : null;
+  }
+
+  function zhfSessionHas(key) {
+    const clean = String(key || "").trim();
+    return !!clean && zhfSessionStore().has(clean);
+  }
+
+  function zhfSessionPut(key, snap) {
+    const clean = String(key || "").trim();
+    if (!clean || !snap) return null;
+    snap.key = clean;
+    snap.updatedAt = Date.now();
+    if (snap.aiRuns instanceof Map) {
+      for (const run of snap.aiRuns.values()) {
+        if (run) run.zhfOwnerKey = clean;
+      }
+    }
+    if (snap.aiSessionInput?.vars && !snap.aiSessionInput.vars.bvid) {
+      snap.aiSessionInput.vars.bvid = zhfStripPage(clean);
+    }
+    zhfSessionStore().set(clean, snap);
+    return snap;
+  }
+
+  function zhfSessionDelete(key) {
+    const clean = String(key || "").trim();
+    return !!clean && zhfSessionStore().delete(clean);
+  }
+
   function zhfQueueLimit() {
-    const raw = Number(state.preprocessConcurrency);
-    if (!Number.isFinite(raw)) return 10;
-    return Math.max(1, Math.min(10, Math.floor(raw)));
+    return zhfPureCall("zhihu", "clampQueueConcurrency", state.preprocessConcurrency);
   }
 
   function zhfAcquireSlot() {
@@ -2106,6 +2047,7 @@
 
   function zhfPaintPreprocessProgress(itemKey, pre) {
     if (state.zhfDisplayKey !== itemKey) return;
+    state.zhfProjectedSessionKey = itemKey;
     state.preprocessRun = pre;
     const root = document.getElementById(PANEL_ID);
     if (!root) return;
@@ -2144,27 +2086,20 @@
   function zhfSetJobProgress(itemKey, patch, opts = {}) {
     if (!itemKey) return;
     zhfCatalogInit();
-    const snap = state.zhfSessions.get(itemKey) || {
+    const snap = zhfSessionGet(itemKey) || {
       updatedAt: Date.now(),
       aiRuns: new Map(),
       aiRunOrder: [],
       aiSessionInput: null,
       preprocessRun: null,
     };
-    const prev = snap.preprocessRun || {};
-    snap.preprocessRun = {
-      ...prev,
-      busy: patch.busy != null ? !!patch.busy : !!prev.busy,
-      status: patch.status || prev.status || "running",
-      statusText: patch.statusText || prev.statusText || "",
-      stage: patch.stage || prev.stage || "",
-      completedChunks: patch.completedChunks != null ? patch.completedChunks : prev.completedChunks,
-      totalChunks: patch.totalChunks != null ? patch.totalChunks : prev.totalChunks,
-      raw: patch.raw !== undefined ? patch.raw : prev.raw,
-      text: patch.text !== undefined ? patch.text : prev.text,
-    };
-    snap.updatedAt = Date.now();
-    state.zhfSessions.set(itemKey, snap);
+    snap.preprocessRun = zhfPureCall(
+      "zhihu",
+      "patchPreprocessProgress",
+      snap.preprocessRun,
+      patch,
+    );
+    zhfSessionPut(itemKey, snap);
     const entry = (state.zhfCatalog || []).find((e) => e.id === zhfStripPage(itemKey) || e.key === itemKey);
     if (entry && entry.status === "running") {
       entry.stageText = snap.preprocessRun.statusText;
@@ -2178,12 +2113,11 @@
   function zhfCommitJobSnap(itemKey, snap) {
     if (!itemKey || !snap) return;
     zhfCatalogInit();
-    snap.updatedAt = Date.now();
-    state.zhfSessions.set(itemKey, snap);
+    zhfSessionPut(itemKey, snap);
     zhfEvictMemorySessions(itemKey);
     void zhfPersistSession(itemKey, snap);
     if (state.zhfDisplayKey !== itemKey) return;
-    zhfApplySession(snap);
+    zhfProjectSessionToLegacy(snap, itemKey);
     zhfRevealDisplayedResults();
   }
 
@@ -2487,11 +2421,14 @@
   }
 
   function zhfSessionCacheKey(itemKey) {
-    return `zhf-session:${itemKey}`;
+    return zhfPureCall("zhihu", "sessionCacheKey", itemKey);
   }
 
-  function zhfReadLiveSnap() {
+  function zhfCaptureLegacyProjection(ownerKey) {
+    const key = String(ownerKey || state.zhfProjectedSessionKey || "").trim();
+    if (!key) throw new Error("[zhihuan] cannot capture legacy projection without key");
     return {
+      key,
       updatedAt: Date.now(),
       aiRuns: state.aiRuns,
       aiRunOrder: Array.isArray(state.aiRunOrder) ? state.aiRunOrder.slice() : [],
@@ -2524,25 +2461,15 @@
         statusText: run.statusText || "",
       });
     }
-    const budget = 180000;
-    let total = runs.reduce((n, run) => n + run.raw.length, 0);
-    if (total > budget) {
-      const scale = budget / total;
-      runs.forEach((run) => {
-        const keep = Math.max(2000, Math.floor(run.raw.length * scale));
-        if (run.raw.length > keep) run.raw = `${run.raw.slice(0, keep)}\n\n…(缓存截断)`;
-      });
-    }
-    return {
+    return zhfPureCall("zhihu", "compactSession", {
       key,
-      updatedAt: Date.now(),
       preprocessText: String(snap.preprocessRun?.raw || snap.aiSessionInput?.vars?.processedSubtitle || ""),
       preprocessEnabled: !!(snap.preprocessRun || snap.aiSessionInput?.preprocessEnabled),
       inputView: snap.aiInputView || "raw",
       activeRunId: snap.aiActiveRunId || "",
       activeTaskId: snap.aiActiveTaskId || "",
       runs,
-    };
+    });
   }
 
   function zhfHydrateSnap(compact) {
@@ -2569,6 +2496,7 @@
     }
     const processed = String(compact?.preprocessText || "");
     return {
+      key: String(compact?.key || ""),
       updatedAt: compact?.updatedAt || Date.now(),
       aiRuns,
       aiRunOrder,
@@ -2597,14 +2525,18 @@
   }
 
   function zhfEvictMemorySessions(keepKey) {
-    const keep = new Set([keepKey, ...zhfLiveSessionKeys()]);
-    const entries = [...state.zhfSessions.entries()];
-    if (entries.length <= 24) return;
-    entries
-      .filter(([key]) => !keep.has(key))
-      .sort((a, b) => (a[1]?.updatedAt || 0) - (b[1]?.updatedAt || 0))
-      .slice(0, entries.length - 24)
-      .forEach(([key]) => state.zhfSessions.delete(key));
+    const entries = [...zhfSessionStore().entries()].map(([key, snap]) => ({
+      key,
+      updatedAt: Number(snap?.updatedAt) || 0,
+    }));
+    const evict = zhfPureCall(
+      "zhihu",
+      "pickSessionsToEvict",
+      entries,
+      zhfPureValue("zhihu", "SESSION_MEMORY_CAP"),
+      [keepKey, ...zhfLiveSessionKeys()].filter(Boolean),
+    );
+    evict.forEach((key) => zhfSessionDelete(key));
   }
 
   async function zhfListSessionCache() {
@@ -2618,7 +2550,7 @@
         req.onsuccess = () => {
           const cursor = req.result;
           if (!cursor) return resolve(out);
-          if (String(cursor.key).startsWith("zhf-session:")) out.push(cursor.value);
+          if (String(cursor.key).startsWith(zhfPureValue("zhihu", "SESSION_CACHE_PREFIX"))) out.push(cursor.value);
           cursor.continue();
         };
         req.onerror = () => reject(req.error);
@@ -2630,14 +2562,19 @@
 
   async function zhfEvictPersistSessions() {
     const recs = await zhfListSessionCache();
+    const entries = recs.map((rec) => ({
+      key: rec.key,
+      updatedAt: Number(rec.value?.updatedAt || rec.updatedAt) || 0,
+    }));
     const keep = zhfLiveSessionKeys().map((key) => zhfSessionCacheKey(key));
-    const overflow = recs.length - 24;
-    if (overflow <= 0) return;
-    recs
-      .filter((rec) => !keep.includes(rec.key))
-      .sort((a, b) => (a.value?.updatedAt || a.updatedAt || 0) - (b.value?.updatedAt || b.updatedAt || 0))
-      .slice(0, overflow)
-      .forEach((rec) => persistentCacheDelete(rec.key).catch(() => {}));
+    const evict = zhfPureCall(
+      "zhihu",
+      "pickSessionsToEvict",
+      entries,
+      zhfPureValue("zhihu", "SESSION_PERSIST_CAP"),
+      keep,
+    );
+    evict.forEach((key) => persistentCacheDelete(key).catch(() => {}));
   }
 
   async function zhfFlushPersistSession(key, snap) {
@@ -2655,44 +2592,56 @@
     if (prev) clearTimeout(prev);
     state.zhfPersistTimers.set(key, window.setTimeout(() => {
       state.zhfPersistTimers.delete(key);
-      const live = state.zhfSessions.get(key) || snap;
+      const live = zhfSessionGet(key) || snap;
       void zhfFlushPersistSession(key, live);
     }, 700));
   }
 
   async function zhfLoadSession(key) {
     zhfCatalogInit();
-    if (state.zhfSessions.has(key)) return state.zhfSessions.get(key);
+    if (zhfSessionHas(key)) return zhfSessionGet(key);
     if (typeof persistentCacheRead !== "function") return null;
     const record = await persistentCacheRead(zhfSessionCacheKey(key));
     const compact = record?.value;
     if (!compact?.runs?.length && !compact?.preprocessText) return null;
     const snap = zhfHydrateSnap(compact);
-    state.zhfSessions.set(key, snap);
+    zhfSessionPut(key, snap);
     zhfEvictMemorySessions(key);
     return snap;
   }
 
-  function zhfParkLiveSession() {
-    const displayKey = state.zhfDisplayKey || zhfSessionRouteKey();
-    if (!displayKey || displayKey === "zhihuan:active") return;
-    zhfCatalogInit();
-    const owner = zhfLiveOwnerKey();
-    const key = owner && owner !== displayKey ? owner : displayKey;
-    const existing = state.zhfSessions.get(key);
-    if (!zhfLiveHasPaint() && zhfSnapHasPaint(existing)) return;
-    const snap = zhfReadLiveSnap();
-    state.zhfSessions.set(key, snap);
+  function zhfCommitLegacyBusinessState() {
+    const key = String(state.zhfProjectedSessionKey || zhfLiveOwnerKey() || state.zhfDisplayKey || zhfSessionRouteKey()).trim();
+    if (!key || key === "zhihuan:active") return null;
+    const snap = zhfCaptureLegacyProjection(key);
+    zhfSessionPut(key, snap);
     zhfEvictMemorySessions(key);
     void zhfPersistSession(key, snap);
+    return snap;
   }
 
-  function zhfApplySession(snap, ownerKey) {
+  function zhfParkLegacyProjection() {
+    const key = String(state.zhfProjectedSessionKey || zhfLiveOwnerKey() || state.zhfDisplayKey || zhfSessionRouteKey()).trim();
+    if (!key || key === "zhihuan:active") return null;
+    zhfCatalogInit();
+    const existing = zhfSessionGet(key);
+    if (!zhfLiveHasPaint() && zhfSnapHasPaint(existing)) return existing;
+    return zhfCommitLegacyBusinessState();
+  }
+
+  function zhfProjectSessionToLegacy(snap, ownerKey) {
     const empty = !snap;
+    const stamp = empty ? "" : String(ownerKey || snap?.key || "").trim();
+    if (!empty && !stamp) throw new Error("[zhihuan] cannot project a session without key");
     state.aiRuns = !empty && snap.aiRuns instanceof Map ? snap.aiRuns : new Map();
     state.aiRunOrder = !empty && Array.isArray(snap.aiRunOrder) ? snap.aiRunOrder.slice() : [];
-    state.aiSessionInput = empty ? null : snap.aiSessionInput || null;
-    state.preprocessRun = empty ? null : snap.preprocessRun || null;
+    state.aiSessionInput = empty || !snap.aiSessionInput
+      ? null
+      : {
+          ...snap.aiSessionInput,
+          vars: snap.aiSessionInput.vars ? { ...snap.aiSessionInput.vars } : {},
+        };
+    state.preprocessRun = empty || !snap.preprocessRun ? null : { ...snap.preprocessRun };
     state.aiActiveRunId = empty ? "" : snap.aiActiveRunId || "";
     state.aiActiveTaskId = empty ? "" : snap.aiActiveTaskId || "";
     state.aiRaw = empty ? "" : snap.aiRaw || "";
@@ -2700,15 +2649,7 @@
     state.aiPendingText = empty ? "" : snap.aiPendingText || "";
     state.aiInputView = empty ? "raw" : snap.aiInputView || "raw";
     state.aiViewingPreprocess = empty ? false : !!snap.aiViewingPreprocess;
-    const stamp = ownerKey || state.zhfDisplayKey || "";
-    if (!empty && stamp && state.aiRuns instanceof Map) {
-      for (const run of state.aiRuns.values()) {
-        if (run && !run.zhfOwnerKey) run.zhfOwnerKey = stamp;
-      }
-      if (state.aiSessionInput?.vars && !state.aiSessionInput.vars.bvid) {
-        state.aiSessionInput.vars.bvid = zhfStripPage(stamp);
-      }
-    }
+    state.zhfProjectedSessionKey = stamp;
   }
 
   function zhfPanelIsOpen() {
@@ -2731,10 +2672,7 @@
   }
 
   function zhfIsCurrentEntry(id) {
-    const display = String(state.zhfDisplayKey || "");
-    const item = String(id || "");
-    if (!display || !item) return false;
-    return display === routeVideoKey(item, 1) || display === item || zhfStripPage(display) === item;
+    return zhfPureCall("zhihu", "isCurrentCatalogEntry", id, state.zhfDisplayKey || "");
   }
 
   function zhfApplyDisplay(key) {
@@ -2744,13 +2682,13 @@
     zhfPinItemId(id);
     const item = (state.items || []).find((it) => routeVideoKey(it.bvid, it.page || 1) === key) || null;
     if (item) rememberTranscriptItem(item, { pin: true });
-    const snap = state.zhfSessions.get(key) || null;
-    if (snap) zhfApplySession(snap);
+    const snap = zhfSessionGet(key);
+    if (snap) zhfProjectSessionToLegacy(snap, key);
     else {
-      zhfApplySession(null);
+      zhfProjectSessionToLegacy(null);
       void zhfLoadSession(key).then((loaded) => {
         if (loaded && state.zhfDisplayKey === key) {
-          zhfApplySession(loaded);
+          zhfProjectSessionToLegacy(loaded, key);
           zhfPrunePanes(state.aiRunOrder);
           zhfRevealDisplayedResults({ fromSwitch: true });
           zhfRenderRail();
@@ -2774,7 +2712,7 @@
   function zhfRequestDisplay(id, opts = {}) {
     const key = routeVideoKey(id, 1);
     const wasOpen = zhfPanelIsOpen();
-    zhfParkLiveSession();
+    zhfParkLegacyProjection();
     state.zhfDisplayKey = key;
     zhfApplyDisplay(key);
     if (!wasOpen && !opts.fromUrl) zhfOpenLikeCtrlB();
@@ -2793,31 +2731,27 @@
     zhfCatalogInit();
     const id = extractBvid(meta?.id) || String(meta?.id || "").trim();
     if (!id) return null;
-    const prev = state.zhfCatalog.find((e) => e.id === id);
-    const next = {
+    const existed = state.zhfCatalog.some((entry) => entry.id === id || entry.key === routeVideoKey(id, 1));
+    state.zhfCatalog = zhfPureCall("zhihu", "upsertCatalogEntry", state.zhfCatalog, {
       id,
       key: routeVideoKey(id, 1),
-      title: meta.title || prev?.title || id,
-      author: meta.author || prev?.author || "",
-      url: meta.url || prev?.url || "",
-      kind: meta.kind || prev?.kind || "answer",
-      status: prev?.status || "seen",
-      seenAt: prev?.seenAt || Date.now(),
-    };
-    if (!prev) state.zhfCatalog.push(next);
-    else Object.assign(prev, { title: next.title, author: next.author, url: next.url, kind: next.kind });
-    if (state.zhfCatalog.length > 80) state.zhfCatalog = state.zhfCatalog.slice(-80);
+      title: meta.title || "",
+      author: meta.author || "",
+      url: meta.url || "",
+      kind: meta.kind || "answer",
+    });
+    const entry = state.zhfCatalog.find((row) => row.id === id);
+    if (!entry) return null;
     if (zhfSessionsHasResult(id)) {
-      next.status = "done";
-      if (prev) prev.status = "done";
+      entry.status = "done";
     } else {
       const skey = routeVideoKey(id, 1);
       if (!(state.zhfSessionProbed instanceof Set)) state.zhfSessionProbed = new Set();
-      if (!state.zhfSessionProbed.has(skey) && !state.zhfSessions.has(skey)) {
+      if (!state.zhfSessionProbed.has(skey) && !zhfSessionHas(skey)) {
         state.zhfSessionProbed.add(skey);
         void zhfLoadSession(skey).then((loaded) => {
           if (!loaded || !zhfSessionsHasResult(id)) return;
-          const hit = state.zhfCatalog.find((e) => e.id === id);
+          const hit = state.zhfCatalog.find((row) => row.id === id);
           if (hit && hit.status !== "running") hit.status = "done";
           state.zhfQueue = (state.zhfQueue || []).filter((qid) => qid !== id);
           zhfPatchRailEntry(id);
@@ -2825,20 +2759,19 @@
       }
     }
     const canQueue = opts.enqueue
-      && next.status !== "running"
-      && next.status !== "done"
-      && next.status !== "queued"
+      && entry.status !== "running"
+      && entry.status !== "done"
+      && entry.status !== "queued"
       && typeof enabledAiProfiles === "function"
       && enabledAiProfiles({ requireReady: true }).length;
     if (canQueue) {
-      const entry = prev || next;
       entry.status = "queued";
-      if (!state.zhfQueue.includes(id)) state.zhfQueue.push(id);
+      state.zhfQueue = zhfPureCall("zhihu", "enqueueCatalogId", state.zhfQueue, id);
       zhfKickQueue();
     }
-    if (prev) zhfPatchRailEntry(id);
+    if (existed) zhfPatchRailEntry(id);
     else zhfScheduleRail();
-    return prev || next;
+    return entry;
   }
 
   function zhfDiscoverCard(card) {
@@ -2987,13 +2920,7 @@
   }
 
   function zhfSessionsHasResult(id) {
-    const snap = state.zhfSessions.get(routeVideoKey(id, 1));
-    if (!snap) return false;
-    const runs = snap.aiRunOrder || [];
-    return runs.some((runId) => {
-      const run = snap.aiRuns instanceof Map ? snap.aiRuns.get(runId) : null;
-      return !!run && (run.status === "done" || String(run.raw || "").trim().length > 0);
-    });
+    return zhfSnapHasPaint(zhfSessionGet(routeVideoKey(id, 1)));
   }
 
   function zhfEnqueueSeenPosts() {
@@ -3007,20 +2934,19 @@
         continue;
       }
       entry.status = "queued";
-      if (!state.zhfQueue.includes(entry.id)) state.zhfQueue.push(entry.id);
+      state.zhfQueue = zhfPureCall("zhihu", "enqueueCatalogId", state.zhfQueue, entry.id);
     }
     zhfKickQueue();
   }
 
   function zhfKickQueue() {
     zhfCatalogInit();
-    const limit = zhfQueueLimit();
     const inflight = Number(state.zhfInflight) || 0;
-    const slots = Math.max(0, limit - inflight);
-    if (!slots || !state.zhfQueue.length) return;
-    const take = state.zhfQueue.splice(0, slots);
-    state.zhfInflight = inflight + take.length;
-    take.forEach((id) => {
+    const batch = zhfPureCall("zhihu", "takeQueueBatch", state.zhfQueue, inflight, zhfQueueLimit());
+    if (!batch.take.length) return;
+    state.zhfQueue = batch.rest;
+    state.zhfInflight = inflight + batch.take.length;
+    batch.take.forEach((id) => {
       void zhfRunQueueJob(id).finally(() => {
         state.zhfInflight = Math.max(0, (Number(state.zhfInflight) || 1) - 1);
         zhfKickQueue();
@@ -3221,11 +3147,6 @@
     zhfScheduleRail();
   }
 
-  function abortAiForAutoNavigation() {
-    // 滚动换帖不得拆掉上一篇的生成结果。结果按篇存在 zhfSessions。
-    zhfParkLiveSession();
-  }
-
   function zhfWrapQuietUi() {
     if (state.zhfQuietWrapped) return;
     state.zhfQuietWrapped = true;
@@ -3335,12 +3256,6 @@
       state.ui.noteFont = 14;
       if (typeof applyPanelGeometry === "function") applyPanelGeometry();
       if (typeof saveUiGeom === "function") saveUiGeom();
-    }
-    if (Number(state.preprocessConcurrency) === 6) {
-      state.preprocessConcurrency = 10;
-      if (typeof saveBoundedNumberSetting === "function") {
-        saveBoundedNumberSetting(PREPROCESS_CONCURRENCY_STORE_KEY, 10, 10, 1, 10);
-      }
     }
     zhfWrapQuietUi();
     zhfGuardPreprocessCanvas();
